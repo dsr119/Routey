@@ -8,10 +8,16 @@ import { invoiceWithLines, payLink } from "@/lib/invoicing";
 import { formatPercent } from "@/lib/invoice-math";
 import { daysOverdue, invoiceState } from "@/lib/invoice-status";
 import { shortDateIn } from "@/lib/dates";
-import { centsToInput, formatCents } from "@/lib/money";
+import { formatCents } from "@/lib/money";
+import { stripe } from "@/lib/stripe";
 import {
   addLine,
+  chargeCard,
+  chargeOnReader,
+  checkReader,
   emailAgain,
+  remind,
+  setInvoiceNote,
   markPaid,
   removeLine,
   send,
@@ -22,35 +28,7 @@ import {
 } from "@/app/actions/invoices";
 import ActionForm from "@/components/ActionForm";
 import InvoiceView from "@/components/InvoiceView";
-
-function LineFields({ l }: { l?: { description: string; quantity: number; unitCents: number; taxable: boolean } }) {
-  return (
-    <>
-      <label>
-        Description
-        <input name="description" defaultValue={l?.description} required />
-      </label>
-      <div className="fields">
-        <label className="short">
-          Qty
-          <input name="quantity" inputMode="numeric" defaultValue={l?.quantity ?? 1} />
-        </label>
-        <label className="short">
-          Price
-          <input
-            name="price"
-            inputMode="decimal"
-            defaultValue={l && l.unitCents > 0 ? centsToInput(l.unitCents) : ""}
-            required
-          />
-        </label>
-        <label className="check" style={{ alignSelf: "flex-end", marginBottom: 16 }}>
-          <input type="checkbox" name="taxable" defaultChecked={l?.taxable ?? true} /> Taxable
-        </label>
-      </div>
-    </>
-  );
-}
+import LineFields from "@/components/LineFields";
 
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
   const owner = await requireRole("owner");
@@ -70,6 +48,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const paid = await db.select().from(payments).where(eq(payments.invoiceId, invoice.id));
   const draft = invoice.status === "draft";
   const needsPrice = lines.some((l) => l.unitCents === 0);
+  const hasStripe = !!stripe();
 
   return (
     <>
@@ -93,7 +72,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             <p className="attention">The crew noted extra work. Price it below, then send the invoice.</p>
           )}
 
-          <InvoiceView {...data} business={data.business} />
+          {invoice.kind === "deposit" && invoice.estimateId && (
+            <p className="hint">
+              Deposit for <Link href={`/owner/estimates/${invoice.estimateId}`}>an accepted estimate</Link>.
+            </p>
+          )}
+          <InvoiceView {...data} business={data.business} note={invoice.note} />
 
           {draft && (
             <section className="ruled no-print">
@@ -153,6 +137,13 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                   Add your sales tax rates on the <Link href="/owner/settings">Settings</Link> page.
                 </p>
               )}
+              <ActionForm action={setInvoiceNote} submit="Save note" keep secondary className="tight-form">
+                <input type="hidden" name="invoiceId" value={invoice.id} />
+                <label>
+                  Note on the invoice
+                  <textarea name="note" rows={2} defaultValue={invoice.note ?? ""} placeholder="Thanks for your business!" />
+                </label>
+              </ActionForm>
               <ActionForm action={send} submit={`Send ${formatCents(invoice.totalCents)} invoice`} keep buttonClass="big">
                 <input type="hidden" name="invoiceId" value={invoice.id} />
               </ActionForm>
@@ -195,7 +186,9 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                 Pay link
                 <input readOnly value={payLink(invoice.payToken)} className="mono" style={{ fontSize: "var(--fs-0)" }} />
               </label>
-              <p className="hint">To take a card in person, open the pay link on your phone and type the card in.</p>
+              {!data.business?.terminalReaderId && (
+                <p className="hint">To take a card in person, open the pay link on your phone and type the card in.</p>
+              )}
               <div className="row tight">
                 {data.client?.email && (
                   <ActionForm action={emailAgain} submit={invoice.emailedAt ? "Email again" : "Email it"} keep secondary>
@@ -208,6 +201,46 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                   </ActionForm>
                 )}
               </div>
+            </section>
+          )}
+
+          {invoice.status === "sent" && (
+            <section className="ruled">
+              <h2 className="label">Collect</h2>
+              {invoice.reminderCount > 0 && invoice.lastReminderAt && (
+                <p className="hint">
+                  {invoice.reminderCount} reminder{invoice.reminderCount === 1 ? "" : "s"} sent, last on {day(invoice.lastReminderAt)}.
+                </p>
+              )}
+              {invoice.lateFeeAppliedAt && <p className="hint">Late fee added {day(invoice.lateFeeAppliedAt)}.</p>}
+              {data.client?.email && (
+                <ActionForm action={remind} submit="Send a reminder" keep secondary>
+                  <input type="hidden" name="invoiceId" value={invoice.id} />
+                </ActionForm>
+              )}
+              {hasStripe && data.client?.savedCardLabel && (
+                <div style={{ marginTop: 16 }}>
+                  <ActionForm action={chargeCard} submit={`Charge ${data.client.savedCardLabel}`} keep>
+                    <input type="hidden" name="invoiceId" value={invoice.id} />
+                  </ActionForm>
+                  <p className="hint">The client saved this card when they paid before.</p>
+                </div>
+              )}
+              {hasStripe && data.business?.terminalReaderId && (
+                <div style={{ marginTop: 16 }}>
+                  <div className="row tight">
+                    <ActionForm action={chargeOnReader} submit="Charge on card reader" keep>
+                      <input type="hidden" name="invoiceId" value={invoice.id} />
+                    </ActionForm>
+                    {invoice.stripePaymentIntentId && (
+                      <ActionForm action={checkReader} submit="Check payment" keep secondary>
+                        <input type="hidden" name="invoiceId" value={invoice.id} />
+                      </ActionForm>
+                    )}
+                  </div>
+                  <p className="hint">Sends {formatCents(invoice.totalCents)} to {data.business.terminalReaderLabel ?? "your reader"}.</p>
+                </div>
+              )}
             </section>
           )}
 

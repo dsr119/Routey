@@ -11,7 +11,7 @@ const MAX_BYTES = 3_000_000;
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 
 type Kind = (typeof photos.$inferInsert)["kind"];
-type Refs = Partial<Pick<typeof photos.$inferInsert, "propertyId" | "stopId" | "noteId" | "problemReportId" | "receiptId">>;
+type Refs = Partial<Pick<typeof photos.$inferInsert, "propertyId" | "stopId" | "noteId" | "problemReportId" | "receiptId" | "estimateId">>;
 
 // Supabase Storage is used when its URL and service key are set. Otherwise
 // the bytes go in the photos table, which needs no extra account.

@@ -66,6 +66,29 @@ export const businesses = pgTable("businesses", {
   nextInvoiceNumber: integer("next_invoice_number").notNull().default(1001),
   // Invoices are due this many days after they go out.
   paymentTermsDays: integer("payment_terms_days").notNull().default(15),
+  nextEstimateNumber: integer("next_estimate_number").notNull().default(1),
+  // Payments. Bank (ACH) payments and saved cards go through Stripe.
+  allowBankPayments: boolean("allow_bank_payments").notNull().default(false),
+  saveCards: boolean("save_cards").notNull().default(false),
+  // Card convenience fee in thousandths of a percent (3% = 3000). Off at 0.
+  // Some states limit or ban card surcharges, so it starts off.
+  convenienceFeeMilli: integer("convenience_fee_milli").notNull().default(0),
+  // Late fee added once an invoice is this many days overdue. Off at 0 days.
+  lateFeeAfterDays: integer("late_fee_after_days").notNull().default(0),
+  lateFeeCents: integer("late_fee_cents").notNull().default(0),
+  lateFeeMilli: integer("late_fee_milli").notNull().default(0),
+  // Reminder emails every this many days while overdue. Off at 0.
+  reminderEveryDays: integer("reminder_every_days").notNull().default(0),
+  // Stripe Terminal card reader for in-person payments.
+  terminalLocationId: text("terminal_location_id"),
+  terminalReaderId: text("terminal_reader_id"),
+  terminalReaderLabel: text("terminal_reader_label"),
+  // QuickBooks Online connection.
+  qboRealmId: text("qbo_realm_id"),
+  qboAccessToken: text("qbo_access_token"),
+  qboRefreshToken: text("qbo_refresh_token"),
+  qboTokenExpiresAt: timestamp("qbo_token_expires_at", { withTimezone: true }),
+  qboItemId: text("qbo_item_id"),
   createdAt: createdAt(),
 });
 
@@ -86,6 +109,15 @@ export const clients = pgTable(
     textInvoices: boolean("text_invoices").notNull().default(false),
     // "Your crew is on the way" emails. The client can turn these off.
     onTheWayEmails: boolean("on_the_way_emails").notNull().default(true),
+    // Per-client billing: days to pay (null = the business default) and a
+    // note printed on every invoice.
+    termsDays: integer("terms_days"),
+    invoiceNote: text("invoice_note"),
+    // A card saved through Stripe for charging later, with a label like
+    // "Visa ending 4242".
+    stripePaymentMethodId: text("stripe_payment_method_id"),
+    savedCardLabel: text("saved_card_label"),
+    qboCustomerId: text("qbo_customer_id"),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
@@ -305,6 +337,18 @@ export const invoices = pgTable(
     viewCount: integer("view_count").notNull().default(0),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    // Printed under the lines, e.g. "Thanks for your business".
+    note: text("note"),
+    // service (a stop), deposit (on an estimate), plan (a service plan) or manual.
+    kind: text("kind").notNull().default("service"),
+    estimateId: integer("estimate_id"),
+    planId: integer("plan_id"),
+    lateFeeAppliedAt: timestamp("late_fee_applied_at", { withTimezone: true }),
+    lastReminderAt: timestamp("last_reminder_at", { withTimezone: true }),
+    reminderCount: integer("reminder_count").notNull().default(0),
+    // Stripe PaymentIntent started on the card reader or a saved card.
+    stripePaymentIntentId: text("stripe_payment_intent_id"),
+    qboInvoiceId: text("qbo_invoice_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -338,6 +382,7 @@ export const payments = pgTable("payments", {
   amountCents: integer("amount_cents").notNull(),
   method: text("method").notNull(),
   stripePaymentIntentId: text("stripe_payment_intent_id"),
+  qboPaymentId: text("qbo_payment_id"),
   createdAt: createdAt(),
 });
 
@@ -407,7 +452,7 @@ export const receipts = pgTable(
   (t) => [index("receipts_business_day_idx").on(t.businessId, t.spentOn)],
 );
 
-export const photoKindEnum = pgEnum("photo_kind", ["property", "stop", "note", "problem", "receipt"]);
+export const photoKindEnum = pgEnum("photo_kind", ["property", "stop", "note", "problem", "receipt", "estimate"]);
 
 // One picture. The bytes live in the database unless file storage is set up,
 // in which case storageKey points at the file there.
@@ -424,6 +469,7 @@ export const photos = pgTable(
     noteId: integer("note_id").references(() => crewNotes.id, { onDelete: "cascade" }),
     problemReportId: integer("problem_report_id").references(() => problemReports.id, { onDelete: "cascade" }),
     receiptId: integer("receipt_id").references(() => receipts.id, { onDelete: "cascade" }),
+    estimateId: integer("estimate_id").references(() => estimates.id, { onDelete: "cascade" }),
     uploadedBy: integer("uploaded_by").references(() => users.id),
     contentType: text("content_type").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
@@ -467,4 +513,95 @@ export const checklistChecks = pgTable(
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.itemId, t.crewId, t.day] })],
+);
+
+// ---------- Phase 3: billing ----------
+
+export const estimateStatusEnum = pgEnum("estimate_status", ["draft", "sent", "accepted", "declined", "converted"]);
+
+export const estimates = pgTable(
+  "estimates",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    propertyId: integer("property_id").references(() => properties.id),
+    number: integer("number").notNull(),
+    status: estimateStatusEnum("status").notNull().default("draft"),
+    taxRateMilli: integer("tax_rate_milli").notNull().default(0),
+    subtotalCents: integer("subtotal_cents").notNull().default(0),
+    taxCents: integer("tax_cents").notNull().default(0),
+    totalCents: integer("total_cents").notNull().default(0),
+    // Asked up front when the client accepts. 0 means no deposit.
+    depositCents: integer("deposit_cents").notNull().default(0),
+    note: text("note"),
+    // Random token in the client's link (/estimate/<token>).
+    publicToken: text("public_token"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    declinedAt: timestamp("declined_at", { withTimezone: true }),
+    depositInvoiceId: integer("deposit_invoice_id").references(() => invoices.id),
+    invoiceId: integer("invoice_id").references(() => invoices.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("estimates_number_idx").on(t.businessId, t.number),
+    uniqueIndex("estimates_token_idx").on(t.publicToken),
+    index("estimates_client_idx").on(t.clientId),
+  ],
+);
+
+export const estimateLines = pgTable("estimate_lines", {
+  id: serial("id").primaryKey(),
+  estimateId: integer("estimate_id")
+    .notNull()
+    .references(() => estimates.id, { onDelete: "cascade" }),
+  description: text("description").notNull(),
+  quantity: integer("quantity").notNull().default(1),
+  unitCents: integer("unit_cents").notNull(),
+  taxable: boolean("taxable").notNull().default(true),
+});
+
+// A flat amount billed on a schedule, like monthly lawn care.
+export const servicePlans = pgTable(
+  "service_plans",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    name: text("name").notNull(),
+    amountCents: integer("amount_cents").notNull(),
+    taxable: boolean("taxable").notNull().default(true),
+    everyMonths: integer("every_months").notNull().default(1),
+    nextBillOn: date("next_bill_on").notNull(),
+    // Plans can stop on their own, e.g. a winter plow contract.
+    endsOn: date("ends_on"),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [index("service_plans_due_idx").on(t.active, t.nextBillOn)],
+);
+
+// What the QuickBooks sync and other background jobs did, for the owner.
+export const syncLog = pgTable(
+  "sync_log",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    kind: text("kind").notNull(),
+    ok: boolean("ok").notNull(),
+    message: text("message").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("sync_log_business_idx").on(t.businessId, t.createdAt)],
 );

@@ -908,3 +908,10 @@ details.pop[open] > .pop-panel {
   padding: var(--s4);
   text-align: left;
 }
+
+.doc-note { white-space: pre-wrap; margin-top: var(--s5); padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--ink-2); }
+.doc-photos img { width: 160px; height: 120px; }
+.pay-choices { display: grid; gap: var(--s2); max-width: 420px; }
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-bottom: var(--s4); }
+.bulk-bar > p { flex: 1 1 240px; }
+form.plain.inline { display: inline; }

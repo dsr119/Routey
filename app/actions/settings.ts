@@ -7,6 +7,8 @@ import { businesses, taxRates } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { geocode } from "@/lib/geocode";
 import { parsePercent } from "@/lib/invoice-math";
+import { registerReader } from "@/lib/collect";
+import { disconnect as qboDisconnect, syncAll } from "@/lib/quickbooks";
 import type { ActionResult } from "@/components/ActionForm";
 
 function optional(form: FormData, name: string): string | null {
@@ -112,4 +114,80 @@ export async function updateLogo(_: ActionResult, form: FormData): Promise<Actio
     .where(eq(businesses.id, owner.businessId));
   revalidatePath("/owner", "layout");
   return { message: "Logo saved." };
+}
+
+// ---------- Payments, card reader, QuickBooks (Phase 3) ----------
+
+function dollarsToCents(raw: string): number | null {
+  const t = raw.replace(/[$,\s]/g, "");
+  if (t === "") return 0;
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  return Math.round(Number(t) * 100);
+}
+
+export async function updatePaymentSettings(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const fee = String(form.get("convenienceFee") ?? "").trim();
+  const feeMilli = fee === "" ? 0 : parsePercent(fee);
+  if (feeMilli === null || feeMilli > 4000) return { error: "The card fee should be a percent from 0 to 4." };
+  const lateFlat = dollarsToCents(String(form.get("lateFeeFlat") ?? ""));
+  if (lateFlat === null) return { error: "Enter the flat late fee in dollars, like 25." };
+  const latePct = String(form.get("lateFeePercent") ?? "").trim();
+  const lateMilli = latePct === "" ? 0 : parsePercent(latePct);
+  if (lateMilli === null || lateMilli > 25000) return { error: "The late fee percent should be from 0 to 25." };
+  const after = Number(String(form.get("lateFeeAfterDays") ?? "").trim() || 0);
+  if (!Number.isInteger(after) || after < 0 || after > 365) return { error: "Days late should be from 0 to 365." };
+  const every = Number(String(form.get("reminderEveryDays") ?? "").trim() || 0);
+  if (!Number.isInteger(every) || every < 0 || every > 90) return { error: "Reminder days should be from 0 to 90." };
+  await db
+    .update(businesses)
+    .set({
+      allowBankPayments: form.get("allowBankPayments") === "on",
+      saveCards: form.get("saveCards") === "on",
+      convenienceFeeMilli: feeMilli,
+      lateFeeCents: lateFlat,
+      lateFeeMilli: lateMilli,
+      // 0 means late fees are off.
+      lateFeeAfterDays: lateFlat > 0 || lateMilli > 0 ? Math.max(after, 1) : 0,
+      reminderEveryDays: every,
+    })
+    .where(eq(businesses.id, owner.businessId));
+  revalidatePath("/owner/settings");
+  return { message: "Saved." };
+}
+
+export async function addReader(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const code = String(form.get("code") ?? "").trim();
+  if (!code) return { error: "Enter the code the reader shows." };
+  const result = await registerReader(owner.businessId, code, String(form.get("label") ?? "").trim());
+  revalidatePath("/owner/settings");
+  return result.ok ? { message: "Reader added." } : { error: result.error };
+}
+
+export async function removeReader() {
+  const owner = await requireRole("owner");
+  await db
+    .update(businesses)
+    .set({ terminalReaderId: null, terminalReaderLabel: null })
+    .where(eq(businesses.id, owner.businessId));
+  revalidatePath("/owner/settings");
+}
+
+export async function disconnectQuickBooks() {
+  const owner = await requireRole("owner");
+  await qboDisconnect(owner.businessId);
+  revalidatePath("/owner/settings");
+}
+
+export async function syncQuickBooksNow(): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  try {
+    const r = await syncAll(owner.businessId);
+    revalidatePath("/owner/settings");
+    const sent = `Sent ${r.invoices} invoice${r.invoices === 1 ? "" : "s"} and ${r.payments} payment${r.payments === 1 ? "" : "s"}.`;
+    return r.failed ? { error: `${sent} ${r.failed} didn't go. See the log below.` } : { message: sent };
+  } catch (e) {
+    return { error: `QuickBooks sync stopped: ${(e as Error).message}` };
+  }
 }

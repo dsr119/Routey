@@ -13,7 +13,9 @@ import {
   stops,
   taxRates,
 } from "@/db/schema";
+import { convenienceFee } from "./billing";
 import { sendEmail } from "./email";
+import { syncInvoiceQuietly, syncPaymentQuietly } from "./quickbooks";
 import { dueDate } from "./invoice-status";
 import { totals } from "./invoice-math";
 import { formatCents } from "./money";
@@ -40,7 +42,13 @@ async function nextNumber(tx: Tx, businessId: number): Promise<number> {
   return row.next - 1;
 }
 
-export async function createInvoice(businessId: number, clientId: number, stopId: number | null = null) {
+export async function createInvoice(
+  businessId: number,
+  clientId: number,
+  stopId: number | null = null,
+  extra: { kind?: string; estimateId?: number; planId?: number; taxRateMilli?: number } = {},
+) {
+  const client = await db.query.clients.findFirst({ where: eq(clients.id, clientId) });
   return db.transaction(async (tx) => {
     const [row] = await tx
       .insert(invoices)
@@ -49,7 +57,11 @@ export async function createInvoice(businessId: number, clientId: number, stopId
         clientId,
         stopId,
         number: await nextNumber(tx, businessId),
-        taxRateMilli: await defaultTaxRate(tx, businessId),
+        taxRateMilli: extra.taxRateMilli ?? (await defaultTaxRate(tx, businessId)),
+        note: client?.invoiceNote ?? null,
+        kind: extra.kind ?? (stopId ? "service" : "manual"),
+        estimateId: extra.estimateId ?? null,
+        planId: extra.planId ?? null,
       })
       .returning();
     return row;
@@ -158,13 +170,17 @@ export async function sendInvoice(
   if (invoice.status !== "draft") return { ok: false, error: "This invoice was already sent." };
   if (invoice.totalCents <= 0) return { ok: false, error: "The invoice total is $0." };
   const business = await db.query.businesses.findFirst({ where: eq(businesses.id, invoice.businessId) });
+  const client = await db.query.clients.findFirst({ where: eq(clients.id, invoice.clientId) });
   const sentAt = new Date();
+  // Deposits are due right away; everything else uses the client's terms or
+  // the business default.
+  const terms = invoice.kind === "deposit" ? 0 : (client?.termsDays ?? business?.paymentTermsDays ?? 15);
   const [updated] = await db
     .update(invoices)
     .set({
       status: "sent",
       sentAt,
-      dueAt: dueDate(sentAt, business?.paymentTermsDays ?? 15),
+      dueAt: dueDate(sentAt, terms),
       payToken: invoice.payToken ?? randomBytes(18).toString("base64url"),
     })
     .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "draft")))
@@ -172,6 +188,7 @@ export async function sendInvoice(
   if (!updated) return { ok: false, error: "This invoice was already sent." };
   const email = await emailInvoice(invoiceId);
   const text = await textInvoice(invoiceId);
+  await syncInvoiceQuietly(invoiceId);
   return {
     ok: true,
     emailError: email.sent ? undefined : email.error,
@@ -193,30 +210,65 @@ export async function recordInvoiceView(invoiceId: number): Promise<void> {
 
 // Opens a Stripe Checkout page for an unpaid invoice and returns its URL.
 // A fresh session is made each time, since Stripe sessions expire after a day
-// and the emailed link has to keep working.
-export async function startCheckout(payToken: string): Promise<{ url?: string; error?: string }> {
+// and the emailed link has to keep working. "bank" pays by ACH, with no card
+// fee. When the business saves cards, the card is kept for next time.
+export async function startCheckout(
+  payToken: string,
+  method: "card" | "bank" = "card",
+): Promise<{ url?: string; error?: string }> {
   const s = stripe();
   if (!s) return { error: "Online payment isn't set up yet. Please contact us to pay." };
   const invoice = await db.query.invoices.findFirst({ where: eq(invoices.payToken, payToken) });
   if (!invoice || invoice.status !== "sent") return { error: "This invoice can't be paid online." };
   const client = await db.query.clients.findFirst({ where: eq(clients.id, invoice.clientId) });
   const business = await db.query.businesses.findFirst({ where: eq(businesses.id, invoice.businessId) });
+  if (!client || !business) return { error: "This invoice can't be paid online." };
+  if (method === "bank" && !business.allowBankPayments) method = "card";
+  const fee = method === "card" ? convenienceFee(invoice.totalCents, business.convenienceFeeMilli) : 0;
+
+  // A Stripe customer lets a card be saved and reused.
+  let customer = client.stripeCustomerId ?? undefined;
+  if (!customer && (business.saveCards || method === "bank")) {
+    const c = await s.customers.create({
+      name: client.name,
+      email: client.email ?? undefined,
+      metadata: { clientId: String(client.id), businessId: String(business.id) },
+    });
+    customer = c.id;
+    await db.update(clients).set({ stripeCustomerId: c.id }).where(eq(clients.id, client.id));
+  }
 
   const session = await s.checkout.sessions.create({
     mode: "payment",
-    customer_email: client?.email ?? undefined,
+    ...(customer ? { customer } : { customer_email: client.email ?? undefined }),
+    allowed_payment_method_types: method === "bank" ? ["us_bank_account"] : ["card"],
     line_items: [
       {
         quantity: 1,
         price_data: {
           currency: "usd",
           unit_amount: invoice.totalCents,
-          product_data: { name: `Invoice #${invoice.number} from ${business?.name ?? "us"}` },
+          product_data: { name: `Invoice #${invoice.number} from ${business.name}` },
         },
       },
+      ...(fee > 0
+        ? [
+            {
+              quantity: 1,
+              price_data: {
+                currency: "usd",
+                unit_amount: fee,
+                product_data: { name: "Card convenience fee" },
+              },
+            },
+          ]
+        : []),
     ],
-    metadata: { invoiceId: String(invoice.id), businessId: String(invoice.businessId) },
-    payment_intent_data: { metadata: { invoiceId: String(invoice.id) } },
+    metadata: { invoiceId: String(invoice.id), businessId: String(invoice.businessId), feeCents: String(fee) },
+    payment_intent_data: {
+      metadata: { invoiceId: String(invoice.id) },
+      ...(customer && business.saveCards && method === "card" ? { setup_future_usage: "off_session" as const } : {}),
+    },
     success_url: `${appUrl()}/pay/${payToken}?paid=1`,
     cancel_url: `${appUrl()}/pay/${payToken}`,
   });
@@ -253,8 +305,66 @@ export async function recordStripePayment(session: {
       method: "online",
       stripePaymentIntentId: paymentIntent,
     });
-    return "recorded";
+    return "recorded" as const;
+  }).then(async (result) => {
+    if (result === "recorded") {
+      if (paymentIntent) await rememberCard(paymentIntent);
+      await afterPaid(invoiceId);
+    }
+    return result;
   });
+}
+
+// Marks an invoice paid from a Stripe PaymentIntent (a saved card or the card
+// reader). Safe to call twice: only the first call records anything.
+export async function recordIntentPayment(
+  invoiceId: number,
+  intent: { id: string; amount_received?: number | null; amount: number },
+  method: string,
+): Promise<"recorded" | "ignored"> {
+  const result = await db.transaction(async (tx) => {
+    const [invoice] = await tx
+      .update(invoices)
+      .set({ status: "paid", paidAt: new Date() })
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "sent")))
+      .returning();
+    if (!invoice) return "ignored" as const;
+    await tx.insert(payments).values({
+      businessId: invoice.businessId,
+      invoiceId: invoice.id,
+      amountCents: intent.amount_received || intent.amount,
+      method,
+      stripePaymentIntentId: intent.id,
+    });
+    return "recorded" as const;
+  });
+  if (result === "recorded") await afterPaid(invoiceId);
+  return result;
+}
+
+// Keeps the card a client just paid with, when the business saves cards.
+async function rememberCard(paymentIntentId: string) {
+  const s = stripe();
+  if (!s) return;
+  try {
+    const pi = await s.paymentIntents.retrieve(paymentIntentId, { expand: ["payment_method"] });
+    if (!pi.setup_future_usage || !pi.customer || typeof pi.payment_method !== "object" || !pi.payment_method) return;
+    const card = pi.payment_method.card;
+    const label = card ? `${card.brand[0].toUpperCase()}${card.brand.slice(1)} ending ${card.last4}` : "Saved card";
+    const customerId = typeof pi.customer === "string" ? pi.customer : pi.customer.id;
+    await db
+      .update(clients)
+      .set({ stripePaymentMethodId: pi.payment_method.id, savedCardLabel: label })
+      .where(eq(clients.stripeCustomerId, customerId));
+  } catch (e) {
+    console.error("Couldn't save the card", e);
+  }
+}
+
+// Things that happen once an invoice is paid: QuickBooks gets the payment.
+async function afterPaid(invoiceId: number) {
+  const payment = await db.query.payments.findFirst({ where: eq(payments.invoiceId, invoiceId) });
+  if (payment) await syncPaymentQuietly(payment.id);
 }
 
 // Called once when a crew marks a stop Done. Builds the invoice from the job's

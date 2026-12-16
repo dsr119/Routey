@@ -1,5 +1,5 @@
 import { stripe } from "@/lib/stripe";
-import { recordStripePayment } from "@/lib/invoicing";
+import { recordIntentPayment, recordStripePayment } from "@/lib/invoicing";
 
 // Stripe calls this when a client pays. Set the endpoint in the Stripe
 // dashboard to <APP_URL>/api/stripe/webhook and put its signing secret in
@@ -25,6 +25,15 @@ export async function POST(request: Request) {
     event.type === "checkout.session.async_payment_succeeded"
   ) {
     await recordStripePayment(event.data.object);
+  }
+  // Card reader and saved-card charges are PaymentIntents, not Checkout.
+  if (event.type === "payment_intent.succeeded") {
+    const pi = event.data.object;
+    const invoiceId = Number(pi.metadata?.invoiceId);
+    const source = pi.metadata?.source;
+    if (Number.isInteger(invoiceId) && (source === "reader" || source === "saved_card")) {
+      await recordIntentPayment(invoiceId, pi, source === "reader" ? "card reader" : "saved card");
+    }
   }
   return Response.json({ received: true });
 }

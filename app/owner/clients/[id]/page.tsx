@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { clients, crewNotes, invoices, jobs, photos, problemReports, properties, stops, users } from "@/db/schema";
+import { businesses, clients, crewNotes, estimates, invoices, jobs, photos, problemReports, properties, servicePlans, stops, users } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { hasMapsKey } from "@/lib/geocode";
 import { formatCents } from "@/lib/money";
@@ -15,6 +15,10 @@ import {
   updateProperty,
 } from "@/app/actions/clients";
 import { newInvoice } from "@/app/actions/invoices";
+import { newEstimate } from "@/app/actions/estimates";
+import { addPlan, forgetCard, setClientBilling, stopPlan } from "@/app/actions/billing";
+import { ESTIMATE_LABELS } from "@/lib/estimates";
+import { todayIn } from "@/lib/dates";
 import ActionForm from "@/components/ActionForm";
 import PhotoPicker, { PhotoStrip } from "@/components/PhotoPicker";
 import { addPropertyPhotos, markNoteSeen, removePhoto, resolveProblem } from "@/app/actions/field";
@@ -85,6 +89,22 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
         .where(and(inArray(stops.jobId, propJobs.map((j) => j.id)), eq(stops.status, "done"), isNotNull(stops.arrivedAt)))
         .groupBy(stops.jobId)
     : [];
+  const biz = await db.query.businesses.findFirst({ where: eq(businesses.id, owner.businessId) });
+  const plans = await db
+    .select()
+    .from(servicePlans)
+    .where(and(eq(servicePlans.clientId, client.id), eq(servicePlans.active, true)))
+    .orderBy(asc(servicePlans.nextBillOn));
+  const ests = await db
+    .select()
+    .from(estimates)
+    .where(eq(estimates.clientId, client.id))
+    .orderBy(desc(estimates.number))
+    .limit(5);
+  const today = todayIn(biz?.timezone ?? "America/New_York");
+  const EVERY: Record<number, string> = { 1: "monthly", 2: "every 2 months", 3: "every 3 months", 6: "twice a year", 12: "yearly" };
+  const dayLabel = (d: string) =>
+    new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
   const dateOf = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   const clientInvoices = await db
     .select()
@@ -358,6 +378,125 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                 )}
               </p>
             </ActionForm>
+          </section>
+
+          <section className="ruled" id="billing">
+            <h2 className="label">Billing</h2>
+            {plans.length > 0 && (
+              <ul className="rail-list">
+                {plans.map((p) => (
+                  <li key={p.id}>
+                    <div className="row between">
+                      <b>{p.name}</b>
+                      <span className="num">{formatCents(p.amountCents)}</span>
+                    </div>
+                    <div className="hint">
+                      Billed {EVERY[p.everyMonths] ?? `every ${p.everyMonths} months`}, next on {dayLabel(p.nextBillOn)}
+                      {p.endsOn && `, ends ${dayLabel(p.endsOn)}`}
+                    </div>
+                    <form action={stopPlan} className="plain">
+                      <input type="hidden" name="planId" value={p.id} />
+                      <button className="link danger">Stop this plan</button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <details className="panel">
+              <summary>Add a service plan</summary>
+              <p className="hint">A set amount billed on a schedule, like a monthly mowing contract or a season of plowing.</p>
+              <ActionForm action={addPlan} submit="Add plan">
+                <input type="hidden" name="clientId" value={client.id} />
+                <label>
+                  Name
+                  <input name="name" placeholder="Winter plowing" required />
+                </label>
+                <div className="fields">
+                  <label className="short">
+                    Amount
+                    <input name="amount" inputMode="decimal" required />
+                  </label>
+                  <label>
+                    How often
+                    <select name="everyMonths" defaultValue="1">
+                      <option value="1">Monthly</option>
+                      <option value="2">Every 2 months</option>
+                      <option value="3">Every 3 months</option>
+                      <option value="6">Twice a year</option>
+                      <option value="12">Yearly</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="fields">
+                  <label>
+                    First bill
+                    <input type="date" name="nextBillOn" defaultValue={today} required />
+                  </label>
+                  <label>
+                    Last bill <span className="hint">Optional</span>
+                    <input type="date" name="endsOn" />
+                  </label>
+                </div>
+                <label className="check" style={{ marginBottom: 16 }}>
+                  <input type="checkbox" name="taxable" defaultChecked /> Taxable
+                </label>
+              </ActionForm>
+            </details>
+            <details className="panel">
+              <summary>Payment terms and note</summary>
+              <ActionForm action={setClientBilling} submit="Save" keep>
+                <input type="hidden" name="clientId" value={client.id} />
+                <label style={{ maxWidth: 220 }}>
+                  Days to pay
+                  <input
+                    name="termsDays"
+                    inputMode="numeric"
+                    defaultValue={client.termsDays ?? ""}
+                    placeholder={`Usual: ${biz?.paymentTermsDays ?? 15}`}
+                  />
+                </label>
+                <label>
+                  Note on every invoice
+                  <textarea name="invoiceNote" rows={2} defaultValue={client.invoiceNote ?? ""} placeholder="PO 4471" />
+                </label>
+              </ActionForm>
+            </details>
+            <div className="hint" style={{ marginTop: 16 }}>
+              {client.savedCardLabel ? (
+                <>
+                  Card on file: {client.savedCardLabel}.{" "}
+                  <form action={forgetCard} className="plain inline">
+                    <input type="hidden" name="clientId" value={client.id} />
+                    <button className="link">Forget it</button>
+                  </form>
+                </>
+              ) : biz?.saveCards ? (
+                "No card on file. One is saved the next time they pay by card online."
+              ) : null}
+            </div>
+          </section>
+
+          <section className="ruled">
+            <div className="row between">
+              <h2 className="label">Estimates</h2>
+              <form action={newEstimate} className="plain">
+                <input type="hidden" name="clientId" value={client.id} />
+                <button className="link">New estimate</button>
+              </form>
+            </div>
+            {ests.length === 0 ? (
+              <p className="hint">None yet.</p>
+            ) : (
+              <ul className="rail-list">
+                {ests.map((e) => (
+                  <li key={e.id} className="row between">
+                    <Link href={`/owner/estimates/${e.id}`}>Estimate {e.number}</Link>
+                    <span className="hint">{ESTIMATE_LABELS[e.status]}</span>
+                    <span className="num">{formatCents(e.totalCents)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <section className="ruled">

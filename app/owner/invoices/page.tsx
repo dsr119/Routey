@@ -6,7 +6,8 @@ import { requireRole } from "@/lib/auth";
 import { shortDateIn, todayIn } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import { daysOverdue, invoiceState, STATE_LABELS, summarize, type InvoiceState } from "@/lib/invoice-status";
-import { newInvoice } from "@/app/actions/invoices";
+import { newInvoice, remindAllOverdue } from "@/app/actions/invoices";
+import ActionForm from "@/components/ActionForm";
 
 const FILTERS = [
   { key: "unpaid", label: "Unpaid", states: ["not_opened", "opened", "overdue"] },
@@ -125,6 +126,14 @@ export default async function Invoices({
           </Link>
         ))}
       </nav>
+
+      {filter.key === "overdue" && rows.length > 0 && (
+        <ActionForm action={remindAllOverdue} submit={`Email a reminder to all ${rows.length}`} keep secondary className="bulk-bar">
+          <p className="hint" style={{ margin: 0 }}>
+            Each client gets one email with their pay link. Clients with no email are skipped.
+          </p>
+        </ActionForm>
+      )}
 
       {rows.length === 0 ? (
         <p className="muted">No invoices here.</p>

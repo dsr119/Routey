@@ -26,6 +26,15 @@ type Props = {
   client: { name: string; billingAddress: string | null; email: string | null } | undefined;
   serviceAddress: string | null;
   serviceDate: Date | null;
+  // Estimates reuse this view.
+  docTitle?: string;
+  statusText?: string;
+  statusClass?: string;
+  note?: string | null;
+  depositCents?: number;
+  photoIds?: number[];
+  photoSuffix?: string;
+  toLabel?: string;
 };
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -54,7 +63,9 @@ export default function InvoiceView(p: Props) {
           {p.business.email && <div>{p.business.email}</div>}
         </div>
         <div>
-          <div className="inv-title">Invoice {p.invoice.number}</div>
+          <div className="inv-title">
+            {p.docTitle ?? "Invoice"} {p.invoice.number}
+          </div>
           <dl className="inv-meta">
             <dt>Date</dt>
             <dd>{date(p.invoice.sentAt ?? p.invoice.createdAt)}</dd>
@@ -66,9 +77,9 @@ export default function InvoiceView(p: Props) {
             )}
             <dt>Status</dt>
             <dd>
-              <span className={`state ${status === "sent" ? "opened" : status === "draft" ? "not_sent" : status}`}>
-                {STATUS_LABELS[status]}
-                {p.invoice.paidAt && ` ${date(p.invoice.paidAt)}`}
+              <span className={`state ${p.statusClass ?? (status === "sent" ? "opened" : status === "draft" ? "not_sent" : status)}`}>
+                {p.statusText ?? STATUS_LABELS[status]}
+                {!p.statusText && p.invoice.paidAt && ` ${date(p.invoice.paidAt)}`}
               </span>
             </dd>
           </dl>
@@ -76,7 +87,7 @@ export default function InvoiceView(p: Props) {
       </div>
 
       <div className="billto">
-        <span className="label">Bill to</span>
+        <span className="label">{p.toLabel ?? "Bill to"}</span>
         <strong>{p.client?.name}</strong>
         {p.client?.billingAddress && <div>{p.client.billingAddress}</div>}
         {p.serviceAddress && (
@@ -126,7 +137,24 @@ export default function InvoiceView(p: Props) {
         )}
         <dt className="grand">Total</dt>
         <dd className="grand">{formatCents(p.invoice.totalCents)}</dd>
+        {!!p.depositCents && (
+          <>
+            <dt>Deposit to start</dt>
+            <dd>{formatCents(p.depositCents)}</dd>
+          </>
+        )}
       </dl>
+      {p.note && <p className="doc-note">{p.note}</p>}
+      {p.photoIds && p.photoIds.length > 0 && (
+        <ul className="photo-strip doc-photos" aria-label="Photos">
+          {p.photoIds.map((id, i) => (
+            <li key={id}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/photos/${id}${p.photoSuffix ?? ""}`} alt={`Photo ${i + 1}`} />
+            </li>
+          ))}
+        </ul>
+      )}
     </article>
   );
 }

@@ -1,19 +1,35 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { businesses, taxRates } from "@/db/schema";
+import { businesses, syncLog, taxRates } from "@/db/schema";
+import { qboConfigured } from "@/lib/quickbooks";
+import { stripe } from "@/lib/stripe";
+import { shortDateIn } from "@/lib/dates";
+import { centsToInput } from "@/lib/money";
 import { requireRole } from "@/lib/auth";
 import { formatPercent } from "@/lib/invoice-math";
 import {
+  addReader,
   addTaxRate,
   changeTaxRate,
+  disconnectQuickBooks,
+  removeReader,
+  syncQuickBooksNow,
   updateBusiness,
   updateInvoiceSettings,
   updateLogo,
+  updatePaymentSettings,
 } from "@/app/actions/settings";
 import ActionForm from "@/components/ActionForm";
 
-export default async function Settings() {
+const QBO_MESSAGES: Record<string, string> = {
+  connected: "QuickBooks is connected. New invoices and payments go over on their own.",
+  failed: "QuickBooks didn't finish connecting. Try again.",
+  "not-set-up": "QuickBooks isn't set up for Routey yet.",
+};
+
+export default async function Settings({ searchParams }: { searchParams: Promise<{ qbo?: string }> }) {
   const owner = await requireRole("owner");
+  const qbo = (await searchParams).qbo;
   const biz = await db.query.businesses.findFirst({ where: eq(businesses.id, owner.businessId) });
   if (!biz) return null;
   const rates = await db
@@ -21,6 +37,14 @@ export default async function Settings() {
     .from(taxRates)
     .where(eq(taxRates.businessId, owner.businessId))
     .orderBy(asc(taxRates.name));
+  const log = await db
+    .select()
+    .from(syncLog)
+    .where(eq(syncLog.businessId, owner.businessId))
+    .orderBy(desc(syncLog.createdAt))
+    .limit(8);
+  const hasStripe = !!stripe();
+  const pct = (milli: number) => (milli ? formatPercent(milli) : "");
 
   return (
     <>
@@ -165,6 +189,139 @@ export default async function Settings() {
               Hold every invoice for me to look over before it goes out
             </label>
           </ActionForm>
+        </section>
+        <section id="payments">
+          <div>
+            <h2>Payments</h2>
+            <p className="about">
+              How clients can pay online and what happens when they&apos;re late. Reminders and late fees run once a day.
+            </p>
+            {!hasStripe && <p className="attention">Online payments are off until Stripe is set up.</p>}
+          </div>
+          <ActionForm action={updatePaymentSettings} submit="Save" keep>
+            <label className="check">
+              <input type="checkbox" name="allowBankPayments" defaultChecked={biz.allowBankPayments} />
+              Let clients pay from a bank account (lower fees, takes a few days to clear)
+            </label>
+            <label className="check" style={{ marginBottom: 16 }}>
+              <input type="checkbox" name="saveCards" defaultChecked={biz.saveCards} />
+              Save a client&apos;s card when they pay, so you can charge it next time
+            </label>
+            <label style={{ maxWidth: 220 }}>
+              Card fee passed to the client <span className="hint">Percent, blank for none</span>
+              <input name="convenienceFee" inputMode="decimal" defaultValue={pct(biz.convenienceFeeMilli)} placeholder="None" />
+            </label>
+            <p className="hint">Check your state&apos;s rules before adding a card fee. Bank payments never get one.</p>
+            <fieldset className="plainset">
+              <legend>Late fee</legend>
+              <div className="fields">
+                <label className="short">
+                  Flat
+                  <input
+                    name="lateFeeFlat"
+                    inputMode="decimal"
+                    defaultValue={biz.lateFeeCents ? centsToInput(biz.lateFeeCents) : ""}
+                    placeholder="$0"
+                  />
+                </label>
+                <label className="short">
+                  Or percent
+                  <input name="lateFeePercent" inputMode="decimal" defaultValue={pct(biz.lateFeeMilli)} placeholder="0%" />
+                </label>
+                <label className="short">
+                  Days late
+                  <input name="lateFeeAfterDays" inputMode="numeric" defaultValue={biz.lateFeeAfterDays || ""} placeholder="10" />
+                </label>
+              </div>
+              <p className="hint">Added once to an unpaid invoice that many days after it was due. Leave both amounts blank for no late fee.</p>
+            </fieldset>
+            <label style={{ maxWidth: 220 }}>
+              Remind overdue clients every <span className="hint">Days, blank for never</span>
+              <input name="reminderEveryDays" inputMode="numeric" defaultValue={biz.reminderEveryDays || ""} placeholder="Never" />
+            </label>
+          </ActionForm>
+        </section>
+
+        <section id="reader">
+          <div>
+            <h2>Card reader</h2>
+            <p className="about">
+              A Stripe reader (WisePOS E or S700) on Wi-Fi lets you take a tap or chip card in person from any
+              invoice.
+            </p>
+          </div>
+          {!hasStripe ? (
+            <p className="muted">Available once Stripe is set up.</p>
+          ) : biz.terminalReaderId ? (
+            <div>
+              <p>
+                <b>{biz.terminalReaderLabel ?? "Card reader"}</b> is ready.
+              </p>
+              <form action={removeReader}>
+                <button className="link danger">Remove reader</button>
+              </form>
+            </div>
+          ) : (
+            <ActionForm action={addReader} submit="Add reader">
+              <label style={{ maxWidth: 260 }}>
+                Code on the reader&apos;s screen
+                <input name="code" autoComplete="off" required />
+              </label>
+              <p className="hint">On the reader, open Settings, then Generate pairing code.</p>
+              <label style={{ maxWidth: 260 }}>
+                Name <span className="hint">Optional</span>
+                <input name="label" placeholder="Truck 2 reader" />
+              </label>
+            </ActionForm>
+          )}
+        </section>
+
+        <section id="quickbooks">
+          <div>
+            <h2>QuickBooks</h2>
+            <p className="about">
+              Sends each invoice and payment to QuickBooks Online, so you aren&apos;t typing them in twice. Clients are
+              matched by name.
+            </p>
+          </div>
+          <div>
+            {qbo && QBO_MESSAGES[qbo] && (
+              <p className={qbo === "connected" ? "notice" : "error"} role="status">
+                {QBO_MESSAGES[qbo]}
+              </p>
+            )}
+            {!qboConfigured() ? (
+              <p className="muted">Not set up for Routey yet. It needs a QuickBooks developer app.</p>
+            ) : biz.qboRealmId ? (
+              <>
+                <p>Connected.</p>
+                <div className="row tight">
+                  <ActionForm action={syncQuickBooksNow} submit="Send anything missing now" keep secondary>
+                    <span />
+                  </ActionForm>
+                  <form action={disconnectQuickBooks}>
+                    <button className="link danger">Disconnect</button>
+                  </form>
+                </div>
+              </>
+            ) : (
+              <a className="button" href="/api/quickbooks/connect">
+                Connect QuickBooks
+              </a>
+            )}
+            {log.length > 0 && (
+              <details style={{ marginTop: 16 }}>
+                <summary>Recent sync activity</summary>
+                <ul className="rail-list">
+                  {log.map((l) => (
+                    <li key={l.id} className={l.ok ? "" : "error"}>
+                      <span className="hint">{shortDateIn(biz.timezone, l.createdAt)}</span> {l.message}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
         </section>
       </div>
     </>

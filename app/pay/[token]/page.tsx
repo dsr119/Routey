@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { businesses, clients, invoiceLines, invoices } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { recordInvoiceView, startCheckout } from "@/lib/invoicing";
+import { convenienceFee } from "@/lib/billing";
 import { formatCents } from "@/lib/money";
 import InvoiceView from "@/components/InvoiceView";
 
@@ -57,13 +58,14 @@ export default async function PayPage({
   const { invoice, business } = data;
   if (invoice.status === "sent") await countView(invoice.id, business.id);
 
-  async function pay() {
+  async function pay(form: FormData) {
     "use server";
-    const result = await startCheckout(token);
+    const result = await startCheckout(token, form.get("method") === "bank" ? "bank" : "card");
     if (result.url) redirect(result.url);
     redirect(`/pay/${token}?error=${encodeURIComponent(result.error ?? "Something went wrong.")}`);
   }
 
+  const fee = convenienceFee(invoice.totalCents, business.convenienceFeeMilli);
   const due = invoice.dueAt
     ? invoice.dueAt.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: business.timezone })
     : null;
@@ -110,17 +112,26 @@ export default async function PayPage({
             <h1 className="label">Amount due, invoice {invoice.number}</h1>
             <p className="figure">{formatCents(invoice.totalCents)}</p>
             {due && <p>{invoice.dueAt && invoice.dueAt < new Date() ? `Was due ${due}.` : `Due by ${due}.`}</p>}
-            <form action={pay}>
-              <button className="big">Pay {formatCents(invoice.totalCents)}</button>
+            <form action={pay} className="pay-choices">
+              <button className="big" name="method" value="card">
+                Pay by card{fee > 0 ? `, ${formatCents(invoice.totalCents + fee)}` : ""}
+              </button>
+              {business.allowBankPayments && (
+                <button className="big secondary" name="method" value="bank">
+                  Pay from bank account, {formatCents(invoice.totalCents)}
+                </button>
+              )}
             </form>
             <p className="hint" style={{ marginTop: 8 }}>
-              You&apos;ll enter your card on Stripe&apos;s secure page.
+              {fee > 0 && `Card payments include a ${formatCents(fee)} processing fee. `}
+              {business.allowBankPayments && fee > 0 && "Bank payments have no fee. "}
+              You&apos;ll finish on Stripe&apos;s secure page.
             </p>
           </>
         )}
       </section>
 
-      <InvoiceView {...data} serviceAddress={null} serviceDate={null} />
+      <InvoiceView {...data} serviceAddress={null} serviceDate={null} note={invoice.note} />
       {business.phone && (
         <p className="muted" style={{ marginTop: 24 }}>
           Questions? Call <a href={`tel:${business.phone.replace(/[^0-9+]/g, "")}`}>{business.phone}</a>.
