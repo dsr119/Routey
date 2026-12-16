@@ -15,44 +15,58 @@ export default async function Team() {
 
   return (
     <>
-      <h1>Team</h1>
-      <AddEmployeeForm />
-      {employees.length === 0 ? (
-        <p className="muted">No employees yet.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>ID</th>
-              <th>Phone</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {employees.map((e) => (
-              <tr key={e.id} className={e.active ? "" : "muted"}>
-                <td>
-                  {e.name}
-                  {!e.active && " (inactive)"}
-                </td>
-                <td>{e.loginId}</td>
-                <td>{e.phone}</td>
-                <td>
-                  <div className="row">
-                    <ResetPinButton userId={e.id} />
-                    <form action={setActive}>
-                      <input type="hidden" name="userId" value={e.id} />
-                      <input type="hidden" name="active" value={String(!e.active)} />
-                      <button className="link">{e.active ? "Deactivate" : "Reactivate"}</button>
-                    </form>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <div className="page-head">
+        <h1>Team</h1>
+      </div>
+      <div className="split">
+        <section>
+          {employees.length === 0 ? (
+            <p className="muted">No employees yet. Add your first one.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Login ID</th>
+                  <th>Phone</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {employees.map((e) => (
+                  <tr key={e.id} className={e.active ? "" : "inactive"}>
+                    <td>
+                      <b>{e.name}</b>
+                      {!e.active && <span className="hint"> inactive</span>}
+                    </td>
+                    <td className="mono">{e.loginId}</td>
+                    <td className="nowrap">{e.phone}</td>
+                    <td className="right">
+                      <div className="row tight" style={{ justifyContent: "flex-end", gap: "4px 16px" }}>
+                        <ResetPinButton userId={e.id} />
+                        <form action={setActive} className="plain">
+                          <input type="hidden" name="userId" value={e.id} />
+                          <input type="hidden" name="active" value={String(!e.active)} />
+                          <button className={`link ${e.active ? "danger" : ""}`}>{e.active ? "Deactivate" : "Reactivate"}</button>
+                        </form>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+        <aside className="rail">
+          <section className="ruled">
+            <h2>Add an employee</h2>
+            <p className="hint">They get a 7-digit ID and a 6-digit PIN to log in on their phone.</p>
+            <AddEmployeeForm />
+          </section>
+        </aside>
+      </div>
     </>
   );
 }

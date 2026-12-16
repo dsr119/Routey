@@ -64,24 +64,68 @@ export default async function PayPage({
     redirect(`/pay/${token}?error=${encodeURIComponent(result.error ?? "Something went wrong.")}`);
   }
 
+  const due = invoice.dueAt
+    ? invoice.dueAt.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: business.timezone })
+    : null;
+
   return (
-    <main style={{ maxWidth: 640 }}>
-      {invoice.status === "paid" && <p className="notice">Paid. Thank you!</p>}
-      {invoice.status === "void" && <p className="notice">This invoice was canceled. Nothing is owed.</p>}
-      {invoice.status === "sent" && paid && (
-        <p className="notice">Thank you! Your payment is going through. This page will show Paid shortly.</p>
+    <main className="reading">
+      <div className="pay-head">
+        {business.logoUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={business.logoUrl} alt="" />
+        )}
+        <span className="display" style={{ fontSize: "var(--fs-2)", fontWeight: 700 }}>
+          {business.name}
+        </span>
+      </div>
+
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
       )}
-      {error && <p className="error">{error}</p>}
+
+      <section className="amount-due" aria-live="polite">
+        {invoice.status === "paid" ? (
+          <>
+            <h1 className="label">Invoice {invoice.number}</h1>
+            <p className="figure paid-stamp">Paid</p>
+            <p>Thank you. Nothing more is owed on this invoice.</p>
+          </>
+        ) : invoice.status === "void" ? (
+          <>
+            <h1 className="label">Invoice {invoice.number}</h1>
+            <p className="figure muted">Canceled</p>
+            <p>This invoice was canceled. Nothing is owed.</p>
+          </>
+        ) : paid ? (
+          <>
+            <h1 className="label">Invoice {invoice.number}</h1>
+            <p className="figure">{formatCents(invoice.totalCents)}</p>
+            <p className="notice">Thank you! Your payment is going through. This page will show Paid shortly.</p>
+          </>
+        ) : (
+          <>
+            <h1 className="label">Amount due, invoice {invoice.number}</h1>
+            <p className="figure">{formatCents(invoice.totalCents)}</p>
+            {due && <p>{invoice.dueAt && invoice.dueAt < new Date() ? `Was due ${due}.` : `Due by ${due}.`}</p>}
+            <form action={pay}>
+              <button className="big">Pay {formatCents(invoice.totalCents)}</button>
+            </form>
+            <p className="hint" style={{ marginTop: 8 }}>
+              You&apos;ll enter your card on Stripe&apos;s secure page.
+            </p>
+          </>
+        )}
+      </section>
 
       <InvoiceView {...data} serviceAddress={null} serviceDate={null} />
-
-      {invoice.status === "sent" && !paid && (
-        <form action={pay}>
-          <button className="big">Pay {formatCents(invoice.totalCents)}</button>
-          <p className="muted">You&apos;ll enter your card on Stripe&apos;s secure page.</p>
-        </form>
+      {business.phone && (
+        <p className="muted" style={{ marginTop: 24 }}>
+          Questions? Call <a href={`tel:${business.phone.replace(/[^0-9+]/g, "")}`}>{business.phone}</a>.
+        </p>
       )}
-      {business.phone && <p className="muted">Questions? Call {business.phone}.</p>}
     </main>
   );
 }

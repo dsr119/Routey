@@ -39,13 +39,14 @@ export const STATUS_LABELS: Record<string, string> = {
 export default function InvoiceView(p: Props) {
   const date = (d: Date) =>
     d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: p.business.timezone });
+  const status = p.invoice.status;
   return (
-    <article className="box invoice">
-      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+    <article className="invoice">
+      <div className="inv-head">
         <div>
           {p.business.logoUrl && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={p.business.logoUrl} alt="" style={{ maxHeight: 64, maxWidth: 200, display: "block", marginBottom: 8 }} />
+            <img src={p.business.logoUrl} alt="" style={{ maxHeight: 64, maxWidth: 200, display: "block", marginBottom: 12 }} />
           )}
           <strong>{p.business.name}</strong>
           {p.business.address && <div>{p.business.address}</div>}
@@ -53,18 +54,29 @@ export default function InvoiceView(p: Props) {
           {p.business.email && <div>{p.business.email}</div>}
         </div>
         <div>
-          <div style={{ fontSize: "1.3rem", fontWeight: 700 }}>Invoice #{p.invoice.number}</div>
-          <div>{date(p.invoice.sentAt ?? p.invoice.createdAt)}</div>
-          <div>
-            <strong>{STATUS_LABELS[p.invoice.status]}</strong>
-            {p.invoice.paidAt && ` ${date(p.invoice.paidAt)}`}
-          </div>
-          {p.invoice.status === "sent" && p.invoice.dueAt && <div>Due {date(p.invoice.dueAt)}</div>}
+          <div className="inv-title">Invoice {p.invoice.number}</div>
+          <dl className="inv-meta">
+            <dt>Date</dt>
+            <dd>{date(p.invoice.sentAt ?? p.invoice.createdAt)}</dd>
+            {status === "sent" && p.invoice.dueAt && (
+              <>
+                <dt>Due</dt>
+                <dd>{date(p.invoice.dueAt)}</dd>
+              </>
+            )}
+            <dt>Status</dt>
+            <dd>
+              <span className={`state ${status === "sent" ? "opened" : status === "draft" ? "not_sent" : status}`}>
+                {STATUS_LABELS[status]}
+                {p.invoice.paidAt && ` ${date(p.invoice.paidAt)}`}
+              </span>
+            </dd>
+          </dl>
         </div>
       </div>
 
-      <div style={{ margin: "16px 0" }}>
-        <div className="muted">Bill to</div>
+      <div className="billto">
+        <span className="label">Bill to</span>
         <strong>{p.client?.name}</strong>
         {p.client?.billingAddress && <div>{p.client.billingAddress}</div>}
         {p.serviceAddress && (
@@ -79,9 +91,9 @@ export default function InvoiceView(p: Props) {
         <thead>
           <tr>
             <th>Description</th>
-            <th style={{ textAlign: "right" }}>Qty</th>
-            <th style={{ textAlign: "right" }}>Price</th>
-            <th style={{ textAlign: "right" }}>Amount</th>
+            <th className="num hide-sm">Qty</th>
+            <th className="money hide-sm">Price</th>
+            <th className="money">Amount</th>
           </tr>
         </thead>
         <tbody>
@@ -90,32 +102,31 @@ export default function InvoiceView(p: Props) {
               <td>
                 {l.description}
                 {!l.taxable && p.invoice.taxRateMilli > 0 && <span className="muted"> (no tax)</span>}
+                {l.quantity > 1 && (
+                  <span className="each">
+                    {l.quantity} &times; {formatCents(l.unitCents)}
+                  </span>
+                )}
               </td>
-              <td style={{ textAlign: "right" }}>{l.quantity}</td>
-              <td style={{ textAlign: "right" }}>{formatCents(l.unitCents)}</td>
-              <td style={{ textAlign: "right" }}>{formatCents(lineTotal(l))}</td>
+              <td className="num hide-sm">{l.quantity}</td>
+              <td className="money hide-sm">{l.unitCents === 0 ? <span className="error">needs price</span> : formatCents(l.unitCents)}</td>
+              <td className="money">{formatCents(lineTotal(l))}</td>
             </tr>
           ))}
-          <tr>
-            <td colSpan={3} style={{ textAlign: "right" }}>Subtotal</td>
-            <td style={{ textAlign: "right" }}>{formatCents(p.invoice.subtotalCents)}</td>
-          </tr>
-          {p.invoice.taxRateMilli > 0 && (
-            <tr>
-              <td colSpan={3} style={{ textAlign: "right" }}>Sales tax ({formatPercent(p.invoice.taxRateMilli)})</td>
-              <td style={{ textAlign: "right" }}>{formatCents(p.invoice.taxCents)}</td>
-            </tr>
-          )}
-          <tr>
-            <td colSpan={3} style={{ textAlign: "right" }}>
-              <strong>Total</strong>
-            </td>
-            <td style={{ textAlign: "right" }}>
-              <strong>{formatCents(p.invoice.totalCents)}</strong>
-            </td>
-          </tr>
         </tbody>
       </table>
+      <dl className="totals">
+        <dt>Subtotal</dt>
+        <dd>{formatCents(p.invoice.subtotalCents)}</dd>
+        {p.invoice.taxRateMilli > 0 && (
+          <>
+            <dt>Sales tax ({formatPercent(p.invoice.taxRateMilli)})</dt>
+            <dd>{formatCents(p.invoice.taxCents)}</dd>
+          </>
+        )}
+        <dt className="grand">Total</dt>
+        <dd className="grand">{formatCents(p.invoice.totalCents)}</dd>
+      </dl>
     </article>
   );
 }

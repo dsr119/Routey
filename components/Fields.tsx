@@ -16,26 +16,30 @@ export function ClientFields({ c = {} }: { c?: Client }) {
         Name
         <input name="name" defaultValue={c.name} required />
       </label>
-      <div className="row">
-        <label style={{ flex: "1 1 220px" }}>
-          Email <span className="hint">(invoices go here)</span>
+      <div className="fields">
+        <label>
+          Email <span className="hint">Invoices go here</span>
           <input name="email" type="email" defaultValue={c.email ?? ""} />
         </label>
-        <label style={{ flex: "1 1 160px" }}>
+        <label>
           Phone
           <input name="phone" type="tel" defaultValue={c.phone ?? ""} />
         </label>
       </div>
-      <label style={{ fontWeight: 400 }}>
-        <input type="checkbox" name="textInvoices" defaultChecked={c.textInvoices ?? false} /> Text invoices to
-        this phone too <span className="hint">(only if the client agreed to texts)</span>
+      <label className="check" style={{ marginBottom: 16 }}>
+        <input type="checkbox" name="textInvoices" defaultChecked={c.textInvoices ?? false} />
+        <span>
+          Text invoices to this phone too
+          <br />
+          <span className="hint" style={{ margin: 0 }}>Only if the client agreed to texts</span>
+        </span>
       </label>
       <label>
-        Billing address <span className="hint">(if different from the property)</span>
+        Billing address <span className="hint">If different from the property</span>
         <input name="billingAddress" defaultValue={c.billingAddress ?? ""} />
       </label>
       <label>
-        Notes <span className="hint">(only you see these)</span>
+        Notes <span className="hint">Only you see these</span>
         <textarea name="notes" rows={2} defaultValue={c.notes ?? ""} />
       </label>
     </>
@@ -62,12 +66,12 @@ type Job = {
 export function JobFields({ j, editing = false }: { j?: Job; editing?: boolean }) {
   return (
     <>
-      <div className="row">
-        <label style={{ flex: "2 1 180px" }}>
+      <div className="fields">
+        <label>
           Service
           <input name="service" defaultValue={j?.service} placeholder="Mowing" required />
         </label>
-        <label style={{ flex: "1 1 100px" }}>
+        <label className="short">
           Price
           <input
             name="price"
@@ -78,8 +82,8 @@ export function JobFields({ j, editing = false }: { j?: Job; editing?: boolean }
           />
         </label>
       </div>
-      <div className="row">
-        <label style={{ flex: "1 1 180px" }}>
+      <div className="fields">
+        <label>
           How often
           <select name="frequency" defaultValue={j?.frequency ?? "weekly"}>
             {Object.entries(FREQUENCY_LABELS).map(([value, label]) => (
@@ -89,8 +93,8 @@ export function JobFields({ j, editing = false }: { j?: Job; editing?: boolean }
             ))}
           </select>
         </label>
-        <label style={{ flex: "1 1 120px" }}>
-          Est. minutes <span className="hint">(optional)</span>
+        <label className="short">
+          Est. minutes
           <input
             name="estimatedMinutes"
             inputMode="numeric"
@@ -98,17 +102,17 @@ export function JobFields({ j, editing = false }: { j?: Job; editing?: boolean }
           />
         </label>
       </div>
-      <div className="row" style={{ marginBottom: 12 }}>
-        <label style={{ margin: 0, fontWeight: 400 }}>
+      <div className="row" style={{ marginBottom: 12, gap: "0 24px" }}>
+        <label className="check">
           <input type="checkbox" name="taxable" defaultChecked={j?.taxable ?? true} />
           Charge sales tax
         </label>
-        <label style={{ margin: 0, fontWeight: 400 }}>
+        <label className="check">
           <input type="checkbox" name="urgent" defaultChecked={j?.urgent ?? false} />
           Urgent
         </label>
         {editing && (
-          <label style={{ margin: 0, fontWeight: 400 }}>
+          <label className="check">
             <input type="checkbox" name="active" defaultChecked={j?.active ?? true} />
             Active
           </label>
