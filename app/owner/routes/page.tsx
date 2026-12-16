@@ -107,7 +107,7 @@ export default async function Routes({
         <h2>New route for {dayLabel(day)}</h2>
         {crewList.length === 0 ? (
           <p className="attention">
-            Add a crew on the <Link href="/owner/crews">Crews</Link> page first.
+            Add a crew on the <Link href="/owner/team/crews">Crews</Link> page first.
           </p>
         ) : (
           <ActionForm action={createRoute} submit="Create route">

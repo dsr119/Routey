@@ -18,7 +18,7 @@ export async function addCrew(_: ActionResult, form: FormData): Promise<ActionRe
   const name = String(form.get("name") ?? "").trim();
   if (!name) return { error: "Give the crew a name, like Crew 1 or Plow Truck 2." };
   await db.insert(crews).values({ businessId: owner.businessId, name });
-  revalidatePath("/owner/crews");
+  revalidatePath("/owner/team/crews");
   return { message: `Added ${name}.` };
 }
 
@@ -38,7 +38,7 @@ export async function addCrewMember(_: ActionResult, form: FormData): Promise<Ac
     .insert(crewMembers)
     .values({ crewId: crew.id, userId: employee.id, isForeman: form.get("isForeman") === "on" })
     .onConflictDoNothing();
-  revalidatePath("/owner/crews");
+  revalidatePath("/owner/team/crews");
   return undefined;
 }
 
@@ -52,7 +52,7 @@ export async function updateCrewMember(form: FormData) {
   if (change === "remove") await db.delete(crewMembers).where(where);
   if (change === "foreman") await db.update(crewMembers).set({ isForeman: true }).where(where);
   if (change === "notForeman") await db.update(crewMembers).set({ isForeman: false }).where(where);
-  revalidatePath("/owner/crews");
+  revalidatePath("/owner/team/crews");
 }
 
 export async function renameCrew(_: ActionResult, form: FormData): Promise<ActionResult> {
@@ -62,6 +62,6 @@ export async function renameCrew(_: ActionResult, form: FormData): Promise<Actio
   const name = String(form.get("name") ?? "").trim();
   if (!name) return { error: "Enter a name." };
   await db.update(crews).set({ name }).where(eq(crews.id, crew.id));
-  revalidatePath("/owner/crews");
+  revalidatePath("/owner/team/crews");
   return { message: "Saved." };
 }

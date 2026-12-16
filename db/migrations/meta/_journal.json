@@ -43,6 +43,13 @@
       "when": 1795273115627,
       "tag": "0005_invoice_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797389921958,
+      "tag": "0006_field_tools",
+      "breakpoints": true
     }
   ]
 }

@@ -100,9 +100,14 @@ export default async function RoutePage({ params }: { params: Promise<{ id: stri
           <h1>{crew?.name}</h1>
         </div>
         {list.length > 0 && (
-          <span className="display num" style={{ fontSize: "var(--fs-3)", fontWeight: 700 }}>
-            {finished} of {list.length} done
-          </span>
+          <div className="row">
+            <Link className="button secondary" href={`/owner/routes/${route.id}/print`}>
+              Print route
+            </Link>
+            <span className="display num" style={{ fontSize: "var(--fs-3)", fontWeight: 700 }}>
+              {finished} of {list.length} done
+            </span>
+          </div>
         )}
       </div>
 
@@ -144,6 +149,9 @@ export default async function RoutePage({ params }: { params: Promise<{ id: stri
                           {" "}
                           {timeIn(tz, s.arrivedAt)}
                           {s.doneAt && ` to ${timeIn(tz, s.doneAt)}, ${minutesBetween(s.arrivedAt, s.doneAt)} min`}
+                          {s.doneAt && s.estimatedMinutes && minutesBetween(s.arrivedAt, s.doneAt) > s.estimatedMinutes && (
+                            <span className="over"> ({minutesBetween(s.arrivedAt, s.doneAt) - s.estimatedMinutes} over)</span>
+                          )}
                         </span>
                       )}
                     </div>

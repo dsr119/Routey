@@ -1,13 +1,16 @@
 import Link from "next/link";
 import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
-import { invoices, jobs, properties, routes, stops } from "@/db/schema";
+import { clients, invoices, jobs, problemReports, properties, routes, stops } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { businessTimezone } from "@/lib/crew";
 import { dayLabel, timeIn, todayIn } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import { stopsAway } from "@/lib/routing";
 import { STATUS_LABELS } from "@/components/InvoiceView";
+import ActionForm from "@/components/ActionForm";
+import PhotoPicker from "@/components/PhotoPicker";
+import { reportProblem, setOnTheWayEmails } from "@/app/actions/client";
 
 // What the client sees for one visit today: a big figure and a line under it.
 function visitStatus(
@@ -79,6 +82,18 @@ export default async function ClientHome() {
     .where(and(eq(invoices.clientId, user.clientId), ne(invoices.status, "draft")))
     .orderBy(desc(invoices.number));
   const unpaid = myInvoices.filter((i) => i.status === "sent");
+  const me = await db.query.clients.findFirst({ where: eq(clients.id, user.clientId) });
+  const myProperties = await db
+    .select({ id: properties.id, address: properties.address })
+    .from(properties)
+    .where(and(eq(properties.clientId, user.clientId), eq(properties.active, true)))
+    .orderBy(asc(properties.address));
+  const reports = await db
+    .select()
+    .from(problemReports)
+    .where(eq(problemReports.clientId, user.clientId))
+    .orderBy(desc(problemReports.createdAt))
+    .limit(5);
   const owed = unpaid.reduce((sum, i) => sum + i.totalCents, 0);
 
   return (
@@ -160,6 +175,54 @@ export default async function ClientHome() {
           </tbody>
         </table>
       )}
+
+      <section className="ruled" style={{ marginTop: 40 }}>
+        <h2 style={{ marginTop: 0 }}>Something missed?</h2>
+        <ActionForm action={reportProblem} submit="Send to us">
+          {myProperties.length > 1 && (
+            <label>
+              Which property
+              <select name="propertyId">
+                {myProperties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.address}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {myProperties.length === 1 && <input type="hidden" name="propertyId" value={myProperties[0].id} />}
+          <label>
+            What happened?
+            <textarea name="body" rows={3} required />
+          </label>
+          <PhotoPicker />
+        </ActionForm>
+        {reports.length > 0 && (
+          <ul className="rail-list" style={{ marginTop: 16 }}>
+            {reports.map((r) => (
+              <li key={r.id}>
+                <span className={`state ${r.resolvedAt ? "done" : "on_site"}`}>{r.resolvedAt ? "Taken care of" : "Open"}</span>{" "}
+                <span className="hint">
+                  {r.createdAt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: tz })}
+                </span>
+                <div>{r.body}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="ruled" style={{ marginTop: 40 }}>
+        <h2 className="label">Emails</h2>
+        <form action={setOnTheWayEmails} className="row between">
+          <input type="hidden" name="on" value={String(!me?.onTheWayEmails)} />
+          <span>
+            &ldquo;On the way&rdquo; emails are <b>{me?.onTheWayEmails ? "on" : "off"}</b>.
+          </span>
+          <button className="secondary small">{me?.onTheWayEmails ? "Turn off" : "Turn on"}</button>
+        </form>
+      </section>
     </>
   );
 }

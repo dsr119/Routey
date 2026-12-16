@@ -11,7 +11,15 @@ import {
   uniqueIndex,
   index,
   primaryKey,
+  customType,
 } from "drizzle-orm/pg-core";
+
+// Raw bytes, for photos kept in the database when no file storage is set up.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 // Money is stored in cents. Tax rates are stored in thousandths of a percent
 // (8.875% = 8875), so rates like New York City's stay exact.
@@ -76,6 +84,8 @@ export const clients = pgTable(
     stripeCustomerId: text("stripe_customer_id"),
     // The client agreed to get invoice texts. US texting rules need this consent.
     textInvoices: boolean("text_invoices").notNull().default(false),
+    // "Your crew is on the way" emails. The client can turn these off.
+    onTheWayEmails: boolean("on_the_way_emails").notNull().default(true),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
@@ -213,6 +223,8 @@ export const routes = pgTable(
     endAddress: text("end_address"),
     endLat: doublePrecision("end_lat"),
     endLng: doublePrecision("end_lng"),
+    // Set once the end-of-route report has gone to the owner.
+    reportSentAt: timestamp("report_sent_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [index("routes_day_idx").on(t.businessId, t.day)],
@@ -238,6 +250,7 @@ export const stops = pgTable(
     // Extra work noted by the crew. The invoice waits for the owner to price it.
     extraWorkNote: text("extra_work_note"),
     notDoneReason: text("not_done_reason"),
+    onTheWaySentAt: timestamp("on_the_way_sent_at", { withTimezone: true }),
   },
   (t) => [index("stops_route_idx").on(t.routeId)],
 );
@@ -254,6 +267,9 @@ export const timeEntries = pgTable(
       .references(() => users.id),
     clockIn: timestamp("clock_in", { withTimezone: true }).notNull(),
     clockOut: timestamp("clock_out", { withTimezone: true }),
+    // Set when the owner added or changed this entry by hand.
+    editedBy: integer("edited_by").references(() => users.id),
+    note: text("note"),
   },
   (t) => [index("time_entries_user_idx").on(t.userId)],
 );
@@ -324,3 +340,131 @@ export const payments = pgTable("payments", {
   stripePaymentIntentId: text("stripe_payment_intent_id"),
   createdAt: createdAt(),
 });
+
+// ---------- Phase 2: in the field ----------
+
+// Notes a crew member leaves the owner about a property.
+export const crewNotes = pgTable(
+  "crew_notes",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    propertyId: integer("property_id")
+      .notNull()
+      .references(() => properties.id),
+    stopId: integer("stop_id").references(() => stops.id, { onDelete: "set null" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    body: text("body").notNull(),
+    // The owner marks a note read so it leaves the Today page.
+    seenAt: timestamp("seen_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("crew_notes_property_idx").on(t.propertyId)],
+);
+
+// A client telling the owner something was missed.
+export const problemReports = pgTable(
+  "problem_reports",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    propertyId: integer("property_id").references(() => properties.id),
+    body: text("body").notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("problem_reports_client_idx").on(t.clientId)],
+);
+
+// Fuel, materials and other spending, usually with a photo of the receipt.
+export const receipts = pgTable(
+  "receipts",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    amountCents: integer("amount_cents").notNull(),
+    // fuel, materials or other
+    category: text("category").notNull(),
+    clientId: integer("client_id").references(() => clients.id),
+    note: text("note"),
+    spentOn: date("spent_on").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("receipts_business_day_idx").on(t.businessId, t.spentOn)],
+);
+
+export const photoKindEnum = pgEnum("photo_kind", ["property", "stop", "note", "problem", "receipt"]);
+
+// One picture. The bytes live in the database unless file storage is set up,
+// in which case storageKey points at the file there.
+export const photos = pgTable(
+  "photos",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    kind: photoKindEnum("kind").notNull(),
+    propertyId: integer("property_id").references(() => properties.id),
+    stopId: integer("stop_id").references(() => stops.id, { onDelete: "set null" }),
+    noteId: integer("note_id").references(() => crewNotes.id, { onDelete: "cascade" }),
+    problemReportId: integer("problem_report_id").references(() => problemReports.id, { onDelete: "cascade" }),
+    receiptId: integer("receipt_id").references(() => receipts.id, { onDelete: "cascade" }),
+    uploadedBy: integer("uploaded_by").references(() => users.id),
+    contentType: text("content_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    data: bytea("data"),
+    storageKey: text("storage_key"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("photos_property_idx").on(t.propertyId),
+    index("photos_stop_idx").on(t.stopId),
+  ],
+);
+
+// The crew's daily list: things like "check oil" or "load salt". A null crew
+// means every crew; a null day means every day.
+export const checklistItems = pgTable("checklist_items", {
+  id: serial("id").primaryKey(),
+  businessId: integer("business_id")
+    .notNull()
+    .references(() => businesses.id),
+  crewId: integer("crew_id").references(() => crews.id, { onDelete: "cascade" }),
+  day: date("day"),
+  text: text("text").notNull(),
+  active: boolean("active").notNull().default(true),
+  createdAt: createdAt(),
+});
+
+export const checklistChecks = pgTable(
+  "checklist_checks",
+  {
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => checklistItems.id, { onDelete: "cascade" }),
+    crewId: integer("crew_id")
+      .notNull()
+      .references(() => crews.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.itemId, t.crewId, t.day] })],
+);

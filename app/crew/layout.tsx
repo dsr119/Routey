@@ -11,7 +11,10 @@ export default async function Layout({ children }: { children: React.ReactNode }
   const biz = await db.query.businesses.findFirst({ where: eq(businesses.id, user.businessId) });
   return (
     <div className="crew">
-      <TopBar title={biz?.name ?? "Routey"} links={[{ href: "/crew", label: "My route" }]} />
+      <TopBar title={biz?.name ?? "Routey"} links={[
+          { href: "/crew", label: "My route" },
+          { href: "/crew/receipts", label: "Receipts" },
+        ]} />
       <main>{children}</main>
     </div>
   );

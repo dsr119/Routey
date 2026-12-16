@@ -1,9 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { openTimeEntry, todaysRoutes } from "@/lib/crew";
+import { and, eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { photos } from "@/db/schema";
+import { crewChecklists, openTimeEntry, todaysRoutes } from "@/lib/crew";
 import { dayLabel, minutesBetween, timeIn } from "@/lib/dates";
 import { directionsThrough, directionsTo } from "@/lib/maps-links";
-import { arrive, clockIn, clockOut, couldNotFinish, finish } from "@/app/actions/crew";
+import { addNote, arrive, clockIn, clockOut, couldNotFinish, finish, toggleCheck } from "@/app/actions/crew";
 import ActionForm from "@/components/ActionForm";
+import PhotoPicker, { PhotoStrip } from "@/components/PhotoPicker";
 import RouteLine from "@/components/RouteLine";
 
 export default async function CrewHome() {
@@ -12,6 +16,16 @@ export default async function CrewHome() {
   const { tz, day, routes } = await todaysRoutes(user);
   const now = new Date();
   const worked = entry ? minutesBetween(entry.clockIn, now) : 0;
+  const lists = await crewChecklists(user, day);
+  const propertyIds = [...new Set(routes.flatMap((r) => r.stops.map((s) => s.propertyId)))];
+  const propertyPhotos = propertyIds.length
+    ? await db
+        .select({ id: photos.id, propertyId: photos.propertyId })
+        .from(photos)
+        .where(and(inArray(photos.propertyId, propertyIds), eq(photos.kind, "property")))
+    : [];
+  const photosFor = (propertyId: number) =>
+    propertyPhotos.filter((p) => p.propertyId === propertyId).map((p) => p.id);
 
   return (
     <>
@@ -39,6 +53,34 @@ export default async function CrewHome() {
           <button className="big">Clock in</button>
         </form>
       )}
+
+      {lists.map(({ crew, items }) => {
+        const left = items.filter((i) => !i.done).length;
+        return (
+          <details key={crew.id} className="checklist" open={left > 0}>
+            <summary>
+              {crew.name} checklist{" "}
+              <span className="hint">{left === 0 ? "all done" : `${left} of ${items.length} left`}</span>
+            </summary>
+            <ul>
+              {items.map((i) => (
+                <li key={i.id}>
+                  <form action={toggleCheck}>
+                    <input type="hidden" name="itemId" value={i.id} />
+                    <input type="hidden" name="crewId" value={crew.id} />
+                    <button className="checkrow" aria-pressed={i.done}>
+                      <span className="box-mark" aria-hidden="true">
+                        {i.done ? "✓" : ""}
+                      </span>
+                      {i.text}
+                    </button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          </details>
+        );
+      })}
 
       {routes.length === 0 && (
         <div className="ruled">
@@ -96,12 +138,25 @@ export default async function CrewHome() {
                   </div>
                 )}
                 {focus.description && <div className="work">{focus.description}</div>}
+                <PhotoStrip ids={photosFor(focus.propertyId)} label={`${focus.client} property`} />
 
                 <p style={{ margin: "16px 0 0" }}>
                   <a className="button secondary" href={directionsTo(focus.address)} target="_blank" rel="noreferrer" style={{ width: "100%" }}>
                     Directions
                   </a>
                 </p>
+
+                <details style={{ marginTop: 8 }}>
+                  <summary>Note for the owner</summary>
+                  <ActionForm action={addNote} submit="Send note" secondary>
+                    <input type="hidden" name="stopId" value={focus.id} />
+                    <label>
+                      What did you notice? <span className="hint">Like a broken gutter or toys on the lawn</span>
+                      <textarea name="body" rows={2} />
+                    </label>
+                    <PhotoPicker />
+                  </ActionForm>
+                </details>
 
                 {!current && !entry && <p className="muted" style={{ margin: "12px 0 0" }}>Clock in to start.</p>}
 
@@ -128,6 +183,7 @@ export default async function CrewHome() {
                           Why?
                           <textarea name="reason" rows={2} required />
                         </label>
+                        <PhotoPicker />
                       </ActionForm>
                     </details>
                   </>
