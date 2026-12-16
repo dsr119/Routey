@@ -4,13 +4,15 @@ import { db } from "@/db";
 import { businesses, invoiceLines, invoices, servicePlans, syncLog } from "@/db/schema";
 import { addMonths, lateFeeDue, reminderDue } from "./billing";
 import { applyLateFee, sendReminder } from "./collect";
-import { todayIn } from "./dates";
+import { addDays, todayIn } from "./dates";
 import { createInvoice, refreshTotals, sendInvoice } from "./invoicing";
+import { fillDay } from "./schedule";
 
 export type DailyResult = {
   plansBilled: number;
   lateFees: number;
   reminders: number;
+  stopsAdded: number;
   errors: string[];
 };
 
@@ -48,6 +50,7 @@ export async function runDaily(now: Date = new Date()): Promise<DailyResult> {
     plansBilled: 0,
     lateFees: 0,
     reminders: 0,
+    stopsAdded: 0,
     errors: [],
   };
   const all = await db.select().from(businesses);
@@ -88,6 +91,13 @@ export async function runDaily(now: Date = new Date()): Promise<DailyResult> {
       }
     }
 
+    // Tomorrow's repeating jobs go on routes tonight, so the owner can look them over.
+    try {
+      result.stopsAdded += (await fillDay(biz.id, addDays(today, 1))).added;
+    } catch (e) {
+      result.errors.push(`Routes for ${biz.id}: ${(e as Error).message}`);
+    }
+
     const plans = result.plansBilled - before.plansBilled;
     const fees = result.lateFees - before.lateFees;
     const reminders = result.reminders - before.reminders;
@@ -95,6 +105,7 @@ export async function runDaily(now: Date = new Date()): Promise<DailyResult> {
       plans && `${plans} plan invoice${plans === 1 ? "" : "s"}`,
       fees && `${fees} late fee${fees === 1 ? "" : "s"}`,
       reminders && `${reminders} reminder${reminders === 1 ? "" : "s"}`,
+      result.stopsAdded - before.stopsAdded && `${result.stopsAdded - before.stopsAdded} stops added to tomorrow's routes`,
     ].filter(Boolean);
     if (bits.length) {
       await db.insert(syncLog).values({

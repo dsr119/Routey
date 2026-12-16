@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { businesses, clients, crewNotes, estimates, invoices, jobs, photos, problemReports, properties, servicePlans, stops, users } from "@/db/schema";
+import { businesses, clients, crewNotes, crews, estimates, invoices, jobs, photos, problemReports, properties, servicePlans, stops, users } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { hasMapsKey } from "@/lib/geocode";
 import { formatCents } from "@/lib/money";
@@ -19,6 +19,7 @@ import { newEstimate } from "@/app/actions/estimates";
 import { addPlan, forgetCard, setClientBilling, stopPlan } from "@/app/actions/billing";
 import { ESTIMATE_LABELS } from "@/lib/estimates";
 import { todayIn } from "@/lib/dates";
+import { scheduleLabel } from "@/lib/schedule-rules";
 import ActionForm from "@/components/ActionForm";
 import PhotoPicker, { PhotoStrip } from "@/components/PhotoPicker";
 import { addPropertyPhotos, markNoteSeen, removePhoto, resolveProblem } from "@/app/actions/field";
@@ -90,6 +91,11 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
         .groupBy(stops.jobId)
     : [];
   const biz = await db.query.businesses.findFirst({ where: eq(businesses.id, owner.businessId) });
+  const crewList = await db
+    .select({ id: crews.id, name: crews.name })
+    .from(crews)
+    .where(and(eq(crews.businessId, owner.businessId), eq(crews.active, true)))
+    .orderBy(asc(crews.name));
   const plans = await db
     .select()
     .from(servicePlans)
@@ -126,10 +132,24 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
             {!client.active && " · inactive"}
           </span>
           <h1>{client.name}</h1>
+          {client.tags.length > 0 && (
+            <span className="tags">
+              {client.tags.map((t) => (
+                <Link key={t} className="tag" href={`/owner/clients?tag=${encodeURIComponent(t)}`}>
+                  {t}
+                </Link>
+              ))}
+            </span>
+          )}
         </div>
         <div className="row tight muted">
           {client.phone && <a href={`tel:${client.phone.replace(/[^0-9+]/g, "")}`}>{client.phone}</a>}
           {client.email && <a href={`mailto:${client.email}`}>{client.email}</a>}
+          {client.email && (
+            <Link className="button secondary" href={`/owner/clients/email?client=${client.id}`}>
+              Email client
+            </Link>
+          )}
         </div>
       </div>
 
@@ -180,7 +200,12 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                               );
                             })()}
                           </span>
-                          <span>{FREQUENCY_LABELS[j.frequency]}</span>
+                          <span>
+                            {j.crewId || j.startsOn
+                              ? scheduleLabel({ ...j, crewName: crewList.find((c) => c.id === j.crewId)?.name })
+                              : FREQUENCY_LABELS[j.frequency]}
+                            {j.tags.length > 0 && <span className="tags"> {j.tags.map((t) => <span key={t} className="tag">{t}</span>)}</span>}
+                          </span>
                           <span className="money right">
                             {formatCents(j.priceCents)}
                             {!j.taxable && <span className="hint"> no tax</span>}
@@ -189,7 +214,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                         </summary>
                         <ActionForm action={updateJob} submit="Save" keep className="svc-form">
                           <input type="hidden" name="jobId" value={j.id} />
-                          <JobFields j={j} editing />
+                          <JobFields j={j} editing crews={crewList} />
                         </ActionForm>
                       </details>
                     ))}
@@ -257,7 +282,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                     <summary>Add a service</summary>
                     <ActionForm action={addJob} submit="Add service">
                       <input type="hidden" name="propertyId" value={p.id} />
-                      <JobFields />
+                      <JobFields crews={crewList} />
                     </ActionForm>
                   </details>
                   <details>

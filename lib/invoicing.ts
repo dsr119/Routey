@@ -10,12 +10,14 @@ import {
   jobs,
   payments,
   properties,
+  routes,
   stops,
   taxRates,
 } from "@/db/schema";
 import { convenienceFee } from "./billing";
 import { sendEmail } from "./email";
 import { syncInvoiceQuietly, syncPaymentQuietly } from "./quickbooks";
+import { addDays } from "./dates";
 import { dueDate } from "./invoice-status";
 import { totals } from "./invoice-math";
 import { formatCents } from "./money";
@@ -380,13 +382,19 @@ export async function afterStopDone(stopId: number): Promise<void> {
       taxable: jobs.taxable,
       clientId: properties.clientId,
       holdInvoices: businesses.holdInvoices,
+      days: jobs.days,
+      startsOn: jobs.startsOn,
+      day: routes.day,
     })
     .from(stops)
     .innerJoin(jobs, eq(stops.jobId, jobs.id))
     .innerJoin(properties, eq(jobs.propertyId, properties.id))
     .innerJoin(businesses, eq(stops.businessId, businesses.id))
+    .innerJoin(routes, eq(stops.routeId, routes.id))
     .where(eq(stops.id, stopId));
   if (!row) return;
+  // A job that runs several days is billed once, on its last day.
+  if (row.days > 1 && row.startsOn && row.day < addDays(row.startsOn, row.days - 1)) return;
 
   const existing = await db.query.invoices.findFirst({ where: eq(invoices.stopId, stopId) });
   if (existing) return;

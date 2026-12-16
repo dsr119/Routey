@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
-import { clients, invoices, jobs, problemReports, properties, routes, stops } from "@/db/schema";
+import { businesses, clients, invoices, jobs, problemReports, properties, routes, stops } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { businessTimezone } from "@/lib/crew";
 import { dayLabel, timeIn, todayIn } from "@/lib/dates";
@@ -32,6 +32,7 @@ export default async function ClientHome() {
   if (!user.clientId) return <p>This login isn&apos;t linked to a client. Contact us.</p>;
   const tz = await businessTimezone(user.businessId);
   const today = todayIn(tz);
+  const bookingToken = (await db.query.businesses.findFirst({ where: eq(businesses.id, user.businessId) }))?.bookingToken;
 
   const myStops = await db
     .select({
@@ -212,6 +213,16 @@ export default async function ClientHome() {
           </ul>
         )}
       </section>
+
+      {bookingToken && (
+        <section className="ruled" style={{ marginTop: 40 }}>
+          <h2 style={{ marginTop: 0 }}>Need something else done?</h2>
+          <p>Pick a time for us to come look and we&apos;ll send you an estimate.</p>
+          <Link className="button secondary" href={`/book/${bookingToken}`}>
+            Book an estimate visit
+          </Link>
+        </section>
+      )}
 
       <section className="ruled" style={{ marginTop: 40 }}>
         <h2 className="label">Emails</h2>

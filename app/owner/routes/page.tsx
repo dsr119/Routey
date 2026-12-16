@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { businesses, crews, routes, stops } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { addDays, dayLabel, isDay, todayIn } from "@/lib/dates";
-import { createRoute } from "@/app/actions/routes";
+import { createRoute, fillRoutesForDay, stormRunAction } from "@/app/actions/routes";
 import ActionForm from "@/components/ActionForm";
 import RouteLine from "@/components/RouteLine";
 
@@ -103,28 +103,60 @@ export default async function Routes({
         </table>
       )}
 
-      <section className="ruled" style={{ maxWidth: 560 }}>
-        <h2>New route for {dayLabel(day)}</h2>
-        {crewList.length === 0 ? (
-          <p className="attention">
-            Add a crew on the <Link href="/owner/team/crews">Crews</Link> page first.
-          </p>
-        ) : (
-          <ActionForm action={createRoute} submit="Create route">
-            <input type="hidden" name="day" value={day} />
-            <label>
-              Crew
-              <select name="crewId">
-                {crewList.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </ActionForm>
-        )}
-      </section>
+      {crewList.length === 0 ? (
+        <p className="attention ruled">
+          Add a crew on the <Link href="/owner/team/crews">Crews</Link> page first.
+        </p>
+      ) : (
+        <div className="route-tools">
+          <section className="ruled">
+            <h2>Scheduled jobs</h2>
+            <p className="hint">
+              Puts this day&apos;s weekly, every-two-weeks and dated jobs on their crews&apos; routes. Routey also does
+              this each night for the next day.
+            </p>
+            <ActionForm action={fillRoutesForDay} submit="Fill routes" keep>
+              <input type="hidden" name="day" value={day} />
+            </ActionForm>
+          </section>
+
+          <section className="ruled storm">
+            <h2>Storm run</h2>
+            <p className="hint">Every plow client on a route at once. Each job goes to its own crew.</p>
+            <ActionForm action={stormRunAction} submit="Start storm run" keep buttonClass="big">
+              <input type="hidden" name="day" value={day} />
+              <label>
+                Crew for plow jobs with no crew
+                <select name="crewId" defaultValue="">
+                  <option value="">Leave them off</option>
+                  {crewList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </ActionForm>
+          </section>
+
+          <section className="ruled">
+            <h2>New route</h2>
+            <ActionForm action={createRoute} submit="Create route">
+              <input type="hidden" name="day" value={day} />
+              <label>
+                Crew
+                <select name="crewId">
+                  {crewList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </ActionForm>
+          </section>
+        </div>
+      )}
     </>
   );
 }

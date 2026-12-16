@@ -1,10 +1,11 @@
 import { and, asc, desc, eq, gte, lt } from "drizzle-orm";
 import { db } from "@/db";
-import { businesses, clients, invoices, jobs, properties, receipts, timeEntries, users } from "@/db/schema";
+import { businesses, clients, crews, invoices, jobs, properties, receipts, timeEntries, users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { dollars, toCsv } from "@/lib/csv";
 import { addDays, hhmmIn, isDay, minutesBetween, todayIn } from "@/lib/dates";
 import { invoiceState, STATE_LABELS } from "@/lib/invoice-status";
+import { scheduleLabel } from "@/lib/schedule-rules";
 
 // Downloads for the bookkeeper: /owner/export/clients.csv and friends.
 export async function GET(request: Request, { params }: { params: Promise<{ file: string }> }) {
@@ -25,33 +26,37 @@ export async function GET(request: Request, { params }: { params: Promise<{ file
       .orderBy(asc(clients.name));
     const props = await db.select().from(properties).where(eq(properties.businessId, b));
     body = toCsv(
-      ["Name", "Email", "Phone", "Billing address", "Properties", "Active"],
+      ["Name", "Email", "Phone", "Billing address", "Properties", "Tags", "Active"],
       rows.map((c) => [
         c.name,
         c.email,
         c.phone,
         c.billingAddress,
         props.filter((p) => p.clientId === c.id).map((p) => p.address).join(" | "),
+        c.tags.join(", "),
         c.active ? "yes" : "no",
       ]),
     );
   } else if (file === "jobs.csv") {
     const rows = await db
-      .select({ client: clients.name, address: properties.address, job: jobs })
+      .select({ client: clients.name, address: properties.address, job: jobs, crew: crews.name })
       .from(jobs)
       .innerJoin(properties, eq(jobs.propertyId, properties.id))
       .innerJoin(clients, eq(properties.clientId, clients.id))
+      .leftJoin(crews, eq(jobs.crewId, crews.id))
       .where(eq(jobs.businessId, b))
       .orderBy(asc(clients.name));
     body = toCsv(
-      ["Client", "Address", "Service", "Price", "How often", "Est. minutes", "Taxable", "Active"],
+      ["Client", "Address", "Service", "Price", "How often", "Schedule", "Est. minutes", "Tags", "Taxable", "Active"],
       rows.map((r) => [
         r.client,
         r.address,
         r.job.service,
         dollars(r.job.priceCents),
         r.job.frequency,
+        scheduleLabel({ ...r.job, crewName: r.crew }),
         r.job.estimatedMinutes,
+        r.job.tags.join(", "),
         r.job.taxable ? "yes" : "no",
         r.job.active ? "yes" : "no",
       ]),

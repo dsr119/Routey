@@ -56,7 +56,7 @@ export default async function Estimates({ searchParams }: { searchParams: Promis
         )}
       </div>
 
-      <div className="ledger" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+      <div className="ledger three">
         <Link href="/owner/estimates?show=open">
           <span className="label">Waiting on clients</span>
           <span className="figure">{formatCents(sum(["sent"]))}</span>

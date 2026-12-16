@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgEnum,
@@ -89,6 +90,9 @@ export const businesses = pgTable("businesses", {
   qboRefreshToken: text("qbo_refresh_token"),
   qboTokenExpiresAt: timestamp("qbo_token_expires_at", { withTimezone: true }),
   qboItemId: text("qbo_item_id"),
+  // Random token in the public booking link (/book/<token>). Null = booking off.
+  bookingToken: text("booking_token"),
+  bookingNote: text("booking_note"),
   createdAt: createdAt(),
 });
 
@@ -118,10 +122,12 @@ export const clients = pgTable(
     stripePaymentMethodId: text("stripe_payment_method_id"),
     savedCardLabel: text("saved_card_label"),
     qboCustomerId: text("qbo_customer_id"),
+    // Free-form labels like "hoa" or "salt" for sorting and group emails.
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [index("clients_business_idx").on(t.businessId)],
+  (t) => [index("clients_business_idx").on(t.businessId), index("clients_tags_idx").using("gin", t.tags)],
 );
 
 export const users = pgTable(
@@ -209,10 +215,19 @@ export const jobs = pgTable(
     frequency: frequencyEnum("frequency").notNull().default("one_time"),
     estimatedMinutes: integer("estimated_minutes"),
     urgent: boolean("urgent").notNull().default(false),
+    // Scheduling. Weekly and every-two-weeks jobs land on their crew's route
+    // on this weekday (0 = Sunday); every-two-weeks counts from startsOn.
+    // One-time jobs with startsOn land on that day, for `days` days in a row.
+    crewId: integer("crew_id").references(() => crews.id),
+    weekday: integer("weekday"),
+    startsOn: date("starts_on"),
+    endsOn: date("ends_on"),
+    days: integer("days").notNull().default(1),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [index("jobs_property_idx").on(t.propertyId)],
+  (t) => [index("jobs_property_idx").on(t.propertyId), index("jobs_tags_idx").using("gin", t.tags)],
 );
 
 export const crews = pgTable("crews", {
@@ -604,4 +619,66 @@ export const syncLog = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("sync_log_business_idx").on(t.businessId, t.createdAt)],
+);
+
+// ---------- Phase 4: booking, messages ----------
+
+// Times the owner opens for estimate visits. A slot holds one appointment.
+export const timeSlots = pgTable(
+  "time_slots",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    minutes: integer("minutes").notNull().default(60),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("time_slots_start_idx").on(t.businessId, t.startsAt)],
+);
+
+export const appointments = pgTable(
+  "appointments",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    // One live appointment per slot, so two people can't book the same time.
+    slotId: integer("slot_id")
+      .notNull()
+      .references(() => timeSlots.id),
+    clientId: integer("client_id").references(() => clients.id),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    address: text("address").notNull(),
+    note: text("note"),
+    canceledAt: timestamp("canceled_at", { withTimezone: true }),
+    estimateId: integer("estimate_id").references(() => estimates.id),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("appointments_slot_idx").on(t.slotId).where(sql`canceled_at is null`), index("appointments_business_idx").on(t.businessId)],
+);
+
+// Emails the owner sent to one client or a group.
+export const messages = pgTable(
+  "messages",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    sentBy: integer("sent_by")
+      .notNull()
+      .references(() => users.id),
+    audience: text("audience").notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    sentCount: integer("sent_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [index("messages_business_idx").on(t.businessId, t.createdAt)],
 );

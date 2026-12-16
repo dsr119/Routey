@@ -16,6 +16,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
         links={[
           { href: "/owner", label: "Today" },
           { href: "/owner/routes", label: "Routes" },
+          { href: "/owner/calendar", label: "Calendar" },
           { href: "/owner/clients", label: "Clients" },
           { href: "/owner/estimates", label: "Estimates" },
           { href: "/owner/invoices", label: "Invoices" },
