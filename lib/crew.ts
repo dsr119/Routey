@@ -1,8 +1,10 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   businesses,
+  checklistChecks,
+  checklistItems,
   clients,
   crewMembers,
   crews,
@@ -39,6 +41,7 @@ export async function todaysRoutes(user: { id: number; businessId: number }) {
   const routeRows = await db
     .select({
       id: routes.id,
+      crewId: routes.crewId,
       crew: crews.name,
       startAddress: routes.startAddress,
       endAddress: routes.endAddress,
@@ -70,6 +73,7 @@ export async function todaysRoutes(user: { id: number; businessId: number }) {
       estimatedMinutes: jobs.estimatedMinutes,
       address: properties.address,
       description: properties.description,
+      propertyId: properties.id,
       client: clients.name,
     })
     .from(stops)
@@ -98,4 +102,42 @@ export async function stopForEmployee(user: { id: number; businessId: number }, 
     )
     .where(and(eq(stops.id, stopId), eq(stops.businessId, user.businessId)));
   return rows[0]?.stop ?? null;
+}
+
+// Today's list for each of the employee's crews: items for every crew, for
+// that crew, every day or just today, with who ticked them.
+export async function crewChecklists(user: { id: number; businessId: number }, day: string) {
+  const myCrews = await db
+    .select({ id: crews.id, name: crews.name })
+    .from(crewMembers)
+    .innerJoin(crews, eq(crewMembers.crewId, crews.id))
+    .where(eq(crewMembers.userId, user.id))
+    .orderBy(asc(crews.name));
+  if (myCrews.length === 0) return [];
+  const items = await db
+    .select()
+    .from(checklistItems)
+    .where(
+      and(
+        eq(checklistItems.businessId, user.businessId),
+        eq(checklistItems.active, true),
+        or(isNull(checklistItems.day), eq(checklistItems.day, day)),
+        or(isNull(checklistItems.crewId), inArray(checklistItems.crewId, myCrews.map((c) => c.id))),
+      ),
+    )
+    .orderBy(asc(checklistItems.id));
+  const checks = items.length
+    ? await db
+        .select()
+        .from(checklistChecks)
+        .where(and(eq(checklistChecks.day, day), inArray(checklistChecks.itemId, items.map((i) => i.id))))
+    : [];
+  return myCrews
+    .map((c) => ({
+      crew: c,
+      items: items
+        .filter((i) => i.crewId === null || i.crewId === c.id)
+        .map((i) => ({ ...i, done: checks.some((k) => k.itemId === i.id && k.crewId === c.id) })),
+    }))
+    .filter((c) => c.items.length > 0);
 }

@@ -6,7 +6,8 @@ import { requireRole } from "@/lib/auth";
 import { shortDateIn, todayIn } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import { daysOverdue, invoiceState, STATE_LABELS, summarize, type InvoiceState } from "@/lib/invoice-status";
-import { newInvoice } from "@/app/actions/invoices";
+import { newInvoice, remindAllOverdue } from "@/app/actions/invoices";
+import ActionForm from "@/components/ActionForm";
 
 const FILTERS = [
   { key: "unpaid", label: "Unpaid", states: ["not_opened", "opened", "overdue"] },
@@ -72,41 +73,67 @@ export default async function Invoices({
 
   return (
     <>
-      <h1>Invoices</h1>
-      <div className="summary">
-        <Link href="/owner/invoices?show=unpaid" className="box">
-          <span className="muted">Owed to you</span>
-          <strong>{formatCents(sum.owedCents)}</strong>
+      <div className="page-head">
+        <h1>Invoices</h1>
+        {clientList.length > 0 && (
+          <form action={newInvoice} className="row tight">
+            <label className="sr-only" htmlFor="new-client">
+              Client for a new invoice
+            </label>
+            <select id="new-client" name="clientId" style={{ width: "auto", maxWidth: 260, margin: 0 }}>
+              {clientList.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button>New invoice</button>
+          </form>
+        )}
+      </div>
+
+      <div className="ledger">
+        <Link href="/owner/invoices?show=unpaid">
+          <span className="label">Owed to you</span>
+          <span className="figure">{formatCents(sum.owedCents)}</span>
           <span className="muted">{sum.owedCount} unpaid</span>
         </Link>
-        <Link href="/owner/invoices?show=overdue" className={`box ${sum.overdueCount ? "late" : ""}`}>
-          <span className="muted">Overdue</span>
-          <strong>{formatCents(sum.overdueCents)}</strong>
+        <Link href="/owner/invoices?show=overdue" className={sum.overdueCount ? "late" : ""}>
+          <span className="label">Overdue</span>
+          <span className="figure">{formatCents(sum.overdueCents)}</span>
           <span className="muted">{sum.overdueCount} past due</span>
         </Link>
-        <Link href="/owner/invoices?show=paid" className="box">
-          <span className="muted">Paid this month</span>
-          <strong>{formatCents(sum.paidMonthCents)}</strong>
+        <Link href="/owner/invoices?show=paid">
+          <span className="label">Paid this month</span>
+          <span className="figure">{formatCents(sum.paidMonthCents)}</span>
           <span className="muted">{sum.paidMonthCount} paid</span>
         </Link>
-        <Link href="/owner/invoices?show=not_sent" className="box">
-          <span className="muted">Not sent yet</span>
-          <strong>{sum.notSentCount}</strong>
+        <Link href="/owner/invoices?show=not_sent">
+          <span className="label">Not sent yet</span>
+          <span className="figure">{sum.notSentCount}</span>
           <span className="muted">to look over</span>
         </Link>
       </div>
 
-      <div className="row" style={{ marginBottom: 16 }}>
+      <nav className="tabs" aria-label="Show invoices">
         {FILTERS.map((f) => (
           <Link
             key={f.key}
             href={`/owner/invoices?show=${f.key}`}
-            className={`button ${f.key === filter.key ? "" : "secondary"}`}
+            aria-current={f.key === filter.key ? "page" : undefined}
           >
-            {f.label} ({counts[f.key]})
+            {f.label} <span className="count">{counts[f.key]}</span>
           </Link>
         ))}
-      </div>
+      </nav>
+
+      {filter.key === "overdue" && rows.length > 0 && (
+        <ActionForm action={remindAllOverdue} submit={`Email a reminder to all ${rows.length}`} keep secondary className="bulk-bar">
+          <p className="hint" style={{ margin: 0 }}>
+            Each client gets one email with their pay link. Clients with no email are skipped.
+          </p>
+        </ActionForm>
+      )}
 
       {rows.length === 0 ? (
         <p className="muted">No invoices here.</p>
@@ -121,17 +148,21 @@ export default async function Invoices({
                 <th>Opened</th>
                 <th>Due</th>
                 <th>Status</th>
-                <th style={{ textAlign: "right" }}>Total</th>
+                <th className="money">Total</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id}>
-                  <td data-label="#">
-                    <Link href={`/owner/invoices/${r.id}`}>{r.number}</Link>
+                  <td data-label="Invoice">
+                    <Link href={`/owner/invoices/${r.id}`} className="num">
+                      <b>{r.number}</b>
+                    </Link>
                   </td>
-                  <td data-label="Client">{r.client}</td>
-                  <td data-label="Sent">
+                  <td data-label="Client">
+                    <b>{r.client}</b>
+                  </td>
+                  <td data-label="Sent" className="nowrap">
                     {r.sentAt ? date(r.sentAt) : <span className="muted">Not sent</span>}
                     {r.sentAt && (
                       <div className="hint">
@@ -139,7 +170,7 @@ export default async function Invoices({
                       </div>
                     )}
                   </td>
-                  <td data-label="Opened">
+                  <td data-label="Opened" className="nowrap">
                     {r.firstViewedAt ? (
                       <>
                         {date(r.firstViewedAt)}
@@ -149,7 +180,7 @@ export default async function Invoices({
                       <span className="muted">No</span>
                     ) : null}
                   </td>
-                  <td data-label="Due">{date(r.dueAt)}</td>
+                  <td data-label="Due" className="nowrap">{date(r.dueAt)}</td>
                   <td data-label="Status">
                     <span className={`state ${r.state}`}>
                       {r.state === "overdue"
@@ -159,44 +190,21 @@ export default async function Invoices({
                           : STATE_LABELS[r.state]}
                     </span>
                   </td>
-                  <td data-label="Total" style={{ textAlign: "right" }}>{formatCents(r.totalCents)}</td>
+                  <td data-label="Total" className="money">{formatCents(r.totalCents)}</td>
                 </tr>
               ))}
               <tr className="total">
-                <td colSpan={6}>
-                  <strong>Total</strong>
-                </td>
-                <td style={{ textAlign: "right" }}>
-                  <strong>{formatCents(total)}</strong>
-                </td>
+                <td colSpan={6}>Total, {rows.length} invoice{rows.length === 1 ? "" : "s"}</td>
+                <td className="money">{formatCents(total)}</td>
               </tr>
             </tbody>
           </table>
         </div>
       )}
-      <p className="hint">
+      <p className="hint" style={{ marginTop: 16, maxWidth: "70ch" }}>
         &ldquo;Opened&rdquo; means someone opened the pay link. Your own views don&apos;t count. It&apos;s a good
         sign the client saw it, not proof.
       </p>
-
-      <h2>New invoice</h2>
-      {clientList.length === 0 ? (
-        <p className="muted">Add a client first.</p>
-      ) : (
-        <form action={newInvoice} className="box">
-          <label>
-            Client
-            <select name="clientId">
-              {clientList.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button>Start invoice</button>
-        </form>
-      )}
     </>
   );
 }

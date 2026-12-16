@@ -1,14 +1,21 @@
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { businesses } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import TopBar from "@/components/TopBar";
 
 export const dynamic = "force-dynamic";
 
 export default async function Layout({ children }: { children: React.ReactNode }) {
-  await requireRole("employee");
+  const user = await requireRole("employee");
+  const biz = await db.query.businesses.findFirst({ where: eq(businesses.id, user.businessId) });
   return (
-    <>
-      <TopBar title="Routey" links={[{ href: "/crew", label: "My route" }]} />
+    <div className="crew">
+      <TopBar title={biz?.name ?? "Routey"} links={[
+          { href: "/crew", label: "My route" },
+          { href: "/crew/receipts", label: "Receipts" },
+        ]} />
       <main>{children}</main>
-    </>
+    </div>
   );
 }
