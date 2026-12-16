@@ -50,6 +50,9 @@ export default async function Income({ searchParams }: { searchParams: Promise<{
     const s = spent.find((r) => r.m === mm);
     return { name, mm, paid: p?.cents ?? 0, payments: p?.n ?? 0, billed: b?.cents ?? 0, tax: b?.tax ?? 0, spent: s?.cents ?? 0 };
   });
+  // Skip the empty months before the business started using Routey.
+  const firstActive = rows.findIndex((r) => r.paid || r.billed || r.spent);
+  if (firstActive > 0) rows.splice(0, firstActive);
   const sum = (k: "paid" | "billed" | "tax" | "spent") => rows.reduce((t, r) => t + r[k], 0);
 
   return (

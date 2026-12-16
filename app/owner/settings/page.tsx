@@ -207,9 +207,9 @@ export default async function Settings({ searchParams }: { searchParams: Promise
               <input type="checkbox" name="saveCards" defaultChecked={biz.saveCards} />
               Save a client&apos;s card when they pay, so you can charge it next time
             </label>
-            <label style={{ maxWidth: 220 }}>
-              Card fee passed to the client <span className="hint">Percent, blank for none</span>
-              <input name="convenienceFee" inputMode="decimal" defaultValue={pct(biz.convenienceFeeMilli)} placeholder="None" />
+            <label style={{ maxWidth: 360 }}>
+              Card fee passed to the client <span className="hint">Percent</span>
+              <input name="convenienceFee" style={{ maxWidth: 220 }} inputMode="decimal" defaultValue={pct(biz.convenienceFeeMilli)} placeholder="None" />
             </label>
             <p className="hint">Check your state&apos;s rules before adding a card fee. Bank payments never get one.</p>
             <fieldset className="plainset">
@@ -235,9 +235,9 @@ export default async function Settings({ searchParams }: { searchParams: Promise
               </div>
               <p className="hint">Added once to an unpaid invoice that many days after it was due. Leave both amounts blank for no late fee.</p>
             </fieldset>
-            <label style={{ maxWidth: 220 }}>
-              Remind overdue clients every <span className="hint">Days, blank for never</span>
-              <input name="reminderEveryDays" inputMode="numeric" defaultValue={biz.reminderEveryDays || ""} placeholder="Never" />
+            <label style={{ maxWidth: 360 }}>
+              Remind overdue clients every <span className="hint">Days</span>
+              <input name="reminderEveryDays" style={{ maxWidth: 220 }} inputMode="numeric" defaultValue={biz.reminderEveryDays || ""} placeholder="Never" />
             </label>
           </ActionForm>
         </section>
