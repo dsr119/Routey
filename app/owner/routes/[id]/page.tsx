@@ -87,145 +87,190 @@ export default async function RoutePage({ params }: { params: Promise<{ id: stri
   const canDelete = list.every((s) => s.status === "waiting");
   const mapsOn = hasMapsKey();
 
+  const finished = list.filter((s) => s.status === "done" || s.status === "not_done").length;
+
   return (
     <>
-      <p>
-        <Link href={`/owner/routes?day=${route.day}`}>← Routes</Link>
-      </p>
-      <h1>
-        {crew?.name}, {dayLabel(route.day)}
-      </h1>
+      <Link className="back" href={`/owner/routes?day=${route.day}`}>
+        ← Routes for {dayLabel(route.day)}
+      </Link>
+      <div className="page-head">
+        <div>
+          <span className="eyebrow">{dayLabel(route.day)}</span>
+          <h1>{crew?.name}</h1>
+        </div>
+        {list.length > 0 && (
+          <div className="row">
+            <Link className="button secondary" href={`/owner/routes/${route.id}/print`}>
+              Print route
+            </Link>
+            <span className="display num" style={{ fontSize: "var(--fs-3)", fontWeight: 700 }}>
+              {finished} of {list.length} done
+            </span>
+          </div>
+        )}
+      </div>
 
-      <details className="box">
-        <summary>
-          Starts at {route.startAddress ?? "(not set)"}
-          {route.endAddress !== route.startAddress && <>, ends at {route.endAddress ?? "(not set)"}</>}
-        </summary>
-        <ActionForm action={updateRouteEnds} submit="Save" keep className="">
-          <input type="hidden" name="routeId" value={route.id} />
-          <label>
-            Start
-            <input name="startAddress" defaultValue={route.startAddress ?? ""} />
-          </label>
-          <label>
-            End
-            <input name="endAddress" defaultValue={route.endAddress ?? ""} />
-          </label>
-        </ActionForm>
-        <p className="muted">
-          The default for new routes is set on the <Link href="/owner/settings">Settings</Link> page.
-        </p>
-      </details>
-
-      <h2>Stops</h2>
-      {list.length === 0 ? (
-        <p className="muted">No stops yet. Add some below.</p>
-      ) : (
-        <>
-          <ActionForm action={optimizeRoute} submit="Optimize order" keep className="" secondary>
-            <input type="hidden" name="routeId" value={route.id} />
-            {!mapsOn && (
-              <p className="muted">Optimize will work once a Google Maps key is added.</p>
-            )}
-          </ActionForm>
-          <table style={{ marginTop: 12 }}>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Stop</th>
-                <th>Status</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
+      <div className="split">
+        <section aria-label="Stops">
+          <div className="ruled" />
+          {list.length === 0 ? (
+            <p className="muted">No stops yet. Add some from the list on the right.</p>
+          ) : (
+            <ol className="stoplist">
+              <li className="endpoint" aria-label="Start">
+                <span className="n" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="#15191c" /></svg>
+                </span>
+                <div className="muted">
+                  <span className="eyebrow">Start</span>
+                  {route.startAddress ?? "Not set"}
+                </div>
+                <span />
+              </li>
               {list.map((s, i) => (
-                <tr key={s.id}>
-                  <td>{i + 1}</td>
-                  <td>
-                    <Link href={`/owner/clients/${s.clientId}`}>{s.client}</Link>
-                    {s.urgent && <strong className="error"> Urgent</strong>}
+                <li key={s.id} className={s.status}>
+                  <span className="n">{i + 1}</span>
+                  <div>
+                    <div className="who">
+                      <Link href={`/owner/clients/${s.clientId}`}>{s.client}</Link>
+                      {s.urgent && <span className="urgent"> Urgent</span>}
+                    </div>
                     <div>{s.address}</div>
                     <div className="muted">
                       {s.service}
                       {s.estimatedMinutes ? `, about ${s.estimatedMinutes} min` : ""}
-                      {s.mapped === null && mapsOn && ", address not on map"}
+                      {s.mapped === null && mapsOn && <span className="error">, address not on map</span>}
                     </div>
-                  </td>
-                  <td>
-                    {STATUS[s.status]}
-                    {s.arrivedAt && (
-                      <div className="muted">
-                        {timeIn(tz, s.arrivedAt)}
-                        {s.doneAt && ` to ${timeIn(tz, s.doneAt)}, ${minutesBetween(s.arrivedAt, s.doneAt)} min`}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <div className="row" style={{ gap: 8 }}>
+                    <div style={{ marginTop: 4 }}>
+                      <span className={`state ${s.status}`}>{STATUS[s.status]}</span>
+                      {s.arrivedAt && (
+                        <span className="muted num">
+                          {" "}
+                          {timeIn(tz, s.arrivedAt)}
+                          {s.doneAt && ` to ${timeIn(tz, s.doneAt)}, ${minutesBetween(s.arrivedAt, s.doneAt)} min`}
+                          {s.doneAt && s.estimatedMinutes && minutesBetween(s.arrivedAt, s.doneAt) > s.estimatedMinutes && (
+                            <span className="over"> ({minutesBetween(s.arrivedAt, s.doneAt) - s.estimatedMinutes} over)</span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="moves">
+                    <div className="row tight">
                       {(["up", "down"] as const).map((dir) => (
-                        <form key={dir} action={changeStop}>
+                        <form key={dir} action={changeStop} className="plain">
                           <input type="hidden" name="routeId" value={route.id} />
                           <input type="hidden" name="stopId" value={s.id} />
                           <input type="hidden" name="change" value={dir} />
                           <button
-                            className="link"
-                            aria-label={`Move ${dir}`}
+                            className="icon-btn"
+                            aria-label={`Move ${s.client} ${dir}`}
                             disabled={dir === "up" ? i === 0 : i === list.length - 1}
                           >
                             {dir === "up" ? "▲" : "▼"}
                           </button>
                         </form>
                       ))}
-                      {s.status === "waiting" && (
-                        <form action={changeStop}>
-                          <input type="hidden" name="routeId" value={route.id} />
-                          <input type="hidden" name="stopId" value={s.id} />
-                          <input type="hidden" name="change" value="remove" />
-                          <button className="link">Remove</button>
-                        </form>
-                      )}
                     </div>
-                  </td>
-                </tr>
+                    {s.status === "waiting" && (
+                      <form action={changeStop} className="plain">
+                        <input type="hidden" name="routeId" value={route.id} />
+                        <input type="hidden" name="stopId" value={s.id} />
+                        <input type="hidden" name="change" value="remove" />
+                        <button className="link danger" aria-label={`Remove ${s.client}`}>
+                          Remove
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </li>
               ))}
-            </tbody>
-          </table>
-        </>
-      )}
-
-      <h2>Add stops</h2>
-      {available.length === 0 ? (
-        <p className="muted">
-          Every active job is already on this route. Add services on a{" "}
-          <Link href="/owner/clients">client</Link> page.
-        </p>
-      ) : (
-        <ActionForm action={addStops} submit="Add checked stops">
-          <input type="hidden" name="routeId" value={route.id} />
-          <div style={{ maxHeight: 420, overflowY: "auto", marginBottom: 12 }}>
-            {available.map((j) => (
-              <label key={j.id} style={{ fontWeight: 400, display: "flex", gap: 8 }}>
-                <input type="checkbox" name="jobId" value={j.id} style={{ marginTop: 4 }} />
-                <span>
-                  <strong>{j.client}</strong>
-                  {j.urgent && <strong className="error"> Urgent</strong>}, {j.address}
-                  <span className="muted">
-                    {" "}
-                    ({j.service}, {FREQUENCY_LABELS[j.frequency].toLowerCase()})
-                  </span>
+              <li className="endpoint" aria-label="End">
+                <span className="n" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="#15191c" /></svg>
                 </span>
-              </label>
-            ))}
-          </div>
-        </ActionForm>
-      )}
+                <div className="muted">
+                  <span className="eyebrow">End</span>
+                  {route.endAddress ?? "Not set"}
+                </div>
+                <span />
+              </li>
+            </ol>
+          )}
+        </section>
 
-      {canDelete && (
-        <form action={deleteRoute} style={{ marginTop: 24 }}>
-          <input type="hidden" name="routeId" value={route.id} />
-          <button className="link">Delete this route</button>
-        </form>
-      )}
+        <aside className="rail">
+          {list.length > 1 && (
+            <section style={{ marginBottom: 24 }}>
+              <ActionForm action={optimizeRoute} submit="Optimize order" keep buttonClass="big">
+                <input type="hidden" name="routeId" value={route.id} />
+                <p className="hint">
+                  {mapsOn
+                    ? "Puts stops in the shortest driving order. Urgent stops stay first."
+                    : "Optimize will work once a Google Maps key is added."}
+                </p>
+              </ActionForm>
+            </section>
+          )}
+
+          <section className="ruled">
+            <h2 className="label">Add stops</h2>
+            {available.length === 0 ? (
+              <p className="muted">
+                Every active job is already on this route. Add services on a <Link href="/owner/clients">client</Link>{" "}
+                page.
+              </p>
+            ) : (
+              <ActionForm action={addStops} submit="Add checked stops">
+                <input type="hidden" name="routeId" value={route.id} />
+                <div className="picklist">
+                  {available.map((j) => (
+                    <label key={j.id} className="check">
+                      <input type="checkbox" name="jobId" value={j.id} />
+                      <span>
+                        <b>{j.client}</b>
+                        {j.urgent && <span className="urgent"> Urgent</span>}
+                        <br />
+                        {j.address}
+                        <br />
+                        <span className="hint">
+                          {j.service}, {FREQUENCY_LABELS[j.frequency].toLowerCase()}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </ActionForm>
+            )}
+          </section>
+
+          <section className="ruled">
+            <h2 className="label">Start and end</h2>
+            <ActionForm action={updateRouteEnds} submit="Save" keep secondary>
+              <input type="hidden" name="routeId" value={route.id} />
+              <label>
+                Start
+                <input name="startAddress" defaultValue={route.startAddress ?? ""} />
+              </label>
+              <label>
+                End
+                <input name="endAddress" defaultValue={route.endAddress ?? ""} />
+              </label>
+            </ActionForm>
+            <p className="hint" style={{ marginTop: 8 }}>
+              New routes start from the address on the <Link href="/owner/settings">Settings</Link> page.
+            </p>
+          </section>
+
+          {canDelete && (
+            <form action={deleteRoute} className="ruled">
+              <input type="hidden" name="routeId" value={route.id} />
+              <button className="link danger">Delete this route</button>
+            </form>
+          )}
+        </aside>
+      </div>
     </>
   );
 }

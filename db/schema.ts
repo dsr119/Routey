@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgEnum,
@@ -11,7 +12,15 @@ import {
   uniqueIndex,
   index,
   primaryKey,
+  customType,
 } from "drizzle-orm/pg-core";
+
+// Raw bytes, for photos kept in the database when no file storage is set up.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 // Money is stored in cents. Tax rates are stored in thousandths of a percent
 // (8.875% = 8875), so rates like New York City's stay exact.
@@ -58,6 +67,32 @@ export const businesses = pgTable("businesses", {
   nextInvoiceNumber: integer("next_invoice_number").notNull().default(1001),
   // Invoices are due this many days after they go out.
   paymentTermsDays: integer("payment_terms_days").notNull().default(15),
+  nextEstimateNumber: integer("next_estimate_number").notNull().default(1),
+  // Payments. Bank (ACH) payments and saved cards go through Stripe.
+  allowBankPayments: boolean("allow_bank_payments").notNull().default(false),
+  saveCards: boolean("save_cards").notNull().default(false),
+  // Card convenience fee in thousandths of a percent (3% = 3000). Off at 0.
+  // Some states limit or ban card surcharges, so it starts off.
+  convenienceFeeMilli: integer("convenience_fee_milli").notNull().default(0),
+  // Late fee added once an invoice is this many days overdue. Off at 0 days.
+  lateFeeAfterDays: integer("late_fee_after_days").notNull().default(0),
+  lateFeeCents: integer("late_fee_cents").notNull().default(0),
+  lateFeeMilli: integer("late_fee_milli").notNull().default(0),
+  // Reminder emails every this many days while overdue. Off at 0.
+  reminderEveryDays: integer("reminder_every_days").notNull().default(0),
+  // Stripe Terminal card reader for in-person payments.
+  terminalLocationId: text("terminal_location_id"),
+  terminalReaderId: text("terminal_reader_id"),
+  terminalReaderLabel: text("terminal_reader_label"),
+  // QuickBooks Online connection.
+  qboRealmId: text("qbo_realm_id"),
+  qboAccessToken: text("qbo_access_token"),
+  qboRefreshToken: text("qbo_refresh_token"),
+  qboTokenExpiresAt: timestamp("qbo_token_expires_at", { withTimezone: true }),
+  qboItemId: text("qbo_item_id"),
+  // Random token in the public booking link (/book/<token>). Null = booking off.
+  bookingToken: text("booking_token"),
+  bookingNote: text("booking_note"),
   createdAt: createdAt(),
 });
 
@@ -76,10 +111,23 @@ export const clients = pgTable(
     stripeCustomerId: text("stripe_customer_id"),
     // The client agreed to get invoice texts. US texting rules need this consent.
     textInvoices: boolean("text_invoices").notNull().default(false),
+    // "Your crew is on the way" emails. The client can turn these off.
+    onTheWayEmails: boolean("on_the_way_emails").notNull().default(true),
+    // Per-client billing: days to pay (null = the business default) and a
+    // note printed on every invoice.
+    termsDays: integer("terms_days"),
+    invoiceNote: text("invoice_note"),
+    // A card saved through Stripe for charging later, with a label like
+    // "Visa ending 4242".
+    stripePaymentMethodId: text("stripe_payment_method_id"),
+    savedCardLabel: text("saved_card_label"),
+    qboCustomerId: text("qbo_customer_id"),
+    // Free-form labels like "hoa" or "salt" for sorting and group emails.
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [index("clients_business_idx").on(t.businessId)],
+  (t) => [index("clients_business_idx").on(t.businessId), index("clients_tags_idx").using("gin", t.tags)],
 );
 
 export const users = pgTable(
@@ -167,10 +215,19 @@ export const jobs = pgTable(
     frequency: frequencyEnum("frequency").notNull().default("one_time"),
     estimatedMinutes: integer("estimated_minutes"),
     urgent: boolean("urgent").notNull().default(false),
+    // Scheduling. Weekly and every-two-weeks jobs land on their crew's route
+    // on this weekday (0 = Sunday); every-two-weeks counts from startsOn.
+    // One-time jobs with startsOn land on that day, for `days` days in a row.
+    crewId: integer("crew_id").references(() => crews.id),
+    weekday: integer("weekday"),
+    startsOn: date("starts_on"),
+    endsOn: date("ends_on"),
+    days: integer("days").notNull().default(1),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [index("jobs_property_idx").on(t.propertyId)],
+  (t) => [index("jobs_property_idx").on(t.propertyId), index("jobs_tags_idx").using("gin", t.tags)],
 );
 
 export const crews = pgTable("crews", {
@@ -213,6 +270,8 @@ export const routes = pgTable(
     endAddress: text("end_address"),
     endLat: doublePrecision("end_lat"),
     endLng: doublePrecision("end_lng"),
+    // Set once the end-of-route report has gone to the owner.
+    reportSentAt: timestamp("report_sent_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [index("routes_day_idx").on(t.businessId, t.day)],
@@ -238,6 +297,7 @@ export const stops = pgTable(
     // Extra work noted by the crew. The invoice waits for the owner to price it.
     extraWorkNote: text("extra_work_note"),
     notDoneReason: text("not_done_reason"),
+    onTheWaySentAt: timestamp("on_the_way_sent_at", { withTimezone: true }),
   },
   (t) => [index("stops_route_idx").on(t.routeId)],
 );
@@ -254,6 +314,9 @@ export const timeEntries = pgTable(
       .references(() => users.id),
     clockIn: timestamp("clock_in", { withTimezone: true }).notNull(),
     clockOut: timestamp("clock_out", { withTimezone: true }),
+    // Set when the owner added or changed this entry by hand.
+    editedBy: integer("edited_by").references(() => users.id),
+    note: text("note"),
   },
   (t) => [index("time_entries_user_idx").on(t.userId)],
 );
@@ -289,6 +352,18 @@ export const invoices = pgTable(
     viewCount: integer("view_count").notNull().default(0),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    // Printed under the lines, e.g. "Thanks for your business".
+    note: text("note"),
+    // service (a stop), deposit (on an estimate), plan (a service plan) or manual.
+    kind: text("kind").notNull().default("service"),
+    estimateId: integer("estimate_id"),
+    planId: integer("plan_id"),
+    lateFeeAppliedAt: timestamp("late_fee_applied_at", { withTimezone: true }),
+    lastReminderAt: timestamp("last_reminder_at", { withTimezone: true }),
+    reminderCount: integer("reminder_count").notNull().default(0),
+    // Stripe PaymentIntent started on the card reader or a saved card.
+    stripePaymentIntentId: text("stripe_payment_intent_id"),
+    qboInvoiceId: text("qbo_invoice_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -322,5 +397,288 @@ export const payments = pgTable("payments", {
   amountCents: integer("amount_cents").notNull(),
   method: text("method").notNull(),
   stripePaymentIntentId: text("stripe_payment_intent_id"),
+  qboPaymentId: text("qbo_payment_id"),
   createdAt: createdAt(),
 });
+
+// ---------- Phase 2: in the field ----------
+
+// Notes a crew member leaves the owner about a property.
+export const crewNotes = pgTable(
+  "crew_notes",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    propertyId: integer("property_id")
+      .notNull()
+      .references(() => properties.id),
+    stopId: integer("stop_id").references(() => stops.id, { onDelete: "set null" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    body: text("body").notNull(),
+    // The owner marks a note read so it leaves the Today page.
+    seenAt: timestamp("seen_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("crew_notes_property_idx").on(t.propertyId)],
+);
+
+// A client telling the owner something was missed.
+export const problemReports = pgTable(
+  "problem_reports",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    propertyId: integer("property_id").references(() => properties.id),
+    body: text("body").notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("problem_reports_client_idx").on(t.clientId)],
+);
+
+// Fuel, materials and other spending, usually with a photo of the receipt.
+export const receipts = pgTable(
+  "receipts",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    amountCents: integer("amount_cents").notNull(),
+    // fuel, materials or other
+    category: text("category").notNull(),
+    clientId: integer("client_id").references(() => clients.id),
+    note: text("note"),
+    spentOn: date("spent_on").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("receipts_business_day_idx").on(t.businessId, t.spentOn)],
+);
+
+export const photoKindEnum = pgEnum("photo_kind", ["property", "stop", "note", "problem", "receipt", "estimate"]);
+
+// One picture. The bytes live in the database unless file storage is set up,
+// in which case storageKey points at the file there.
+export const photos = pgTable(
+  "photos",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    kind: photoKindEnum("kind").notNull(),
+    propertyId: integer("property_id").references(() => properties.id),
+    stopId: integer("stop_id").references(() => stops.id, { onDelete: "set null" }),
+    noteId: integer("note_id").references(() => crewNotes.id, { onDelete: "cascade" }),
+    problemReportId: integer("problem_report_id").references(() => problemReports.id, { onDelete: "cascade" }),
+    receiptId: integer("receipt_id").references(() => receipts.id, { onDelete: "cascade" }),
+    estimateId: integer("estimate_id").references(() => estimates.id, { onDelete: "cascade" }),
+    uploadedBy: integer("uploaded_by").references(() => users.id),
+    contentType: text("content_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    data: bytea("data"),
+    storageKey: text("storage_key"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("photos_property_idx").on(t.propertyId),
+    index("photos_stop_idx").on(t.stopId),
+  ],
+);
+
+// The crew's daily list: things like "check oil" or "load salt". A null crew
+// means every crew; a null day means every day.
+export const checklistItems = pgTable("checklist_items", {
+  id: serial("id").primaryKey(),
+  businessId: integer("business_id")
+    .notNull()
+    .references(() => businesses.id),
+  crewId: integer("crew_id").references(() => crews.id, { onDelete: "cascade" }),
+  day: date("day"),
+  text: text("text").notNull(),
+  active: boolean("active").notNull().default(true),
+  createdAt: createdAt(),
+});
+
+export const checklistChecks = pgTable(
+  "checklist_checks",
+  {
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => checklistItems.id, { onDelete: "cascade" }),
+    crewId: integer("crew_id")
+      .notNull()
+      .references(() => crews.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.itemId, t.crewId, t.day] })],
+);
+
+// ---------- Phase 3: billing ----------
+
+export const estimateStatusEnum = pgEnum("estimate_status", ["draft", "sent", "accepted", "declined", "converted"]);
+
+export const estimates = pgTable(
+  "estimates",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    propertyId: integer("property_id").references(() => properties.id),
+    number: integer("number").notNull(),
+    status: estimateStatusEnum("status").notNull().default("draft"),
+    taxRateMilli: integer("tax_rate_milli").notNull().default(0),
+    subtotalCents: integer("subtotal_cents").notNull().default(0),
+    taxCents: integer("tax_cents").notNull().default(0),
+    totalCents: integer("total_cents").notNull().default(0),
+    // Asked up front when the client accepts. 0 means no deposit.
+    depositCents: integer("deposit_cents").notNull().default(0),
+    note: text("note"),
+    // Random token in the client's link (/estimate/<token>).
+    publicToken: text("public_token"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    declinedAt: timestamp("declined_at", { withTimezone: true }),
+    depositInvoiceId: integer("deposit_invoice_id").references(() => invoices.id),
+    invoiceId: integer("invoice_id").references(() => invoices.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("estimates_number_idx").on(t.businessId, t.number),
+    uniqueIndex("estimates_token_idx").on(t.publicToken),
+    index("estimates_client_idx").on(t.clientId),
+  ],
+);
+
+export const estimateLines = pgTable("estimate_lines", {
+  id: serial("id").primaryKey(),
+  estimateId: integer("estimate_id")
+    .notNull()
+    .references(() => estimates.id, { onDelete: "cascade" }),
+  description: text("description").notNull(),
+  quantity: integer("quantity").notNull().default(1),
+  unitCents: integer("unit_cents").notNull(),
+  taxable: boolean("taxable").notNull().default(true),
+});
+
+// A flat amount billed on a schedule, like monthly lawn care.
+export const servicePlans = pgTable(
+  "service_plans",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id),
+    name: text("name").notNull(),
+    amountCents: integer("amount_cents").notNull(),
+    taxable: boolean("taxable").notNull().default(true),
+    everyMonths: integer("every_months").notNull().default(1),
+    nextBillOn: date("next_bill_on").notNull(),
+    // Plans can stop on their own, e.g. a winter plow contract.
+    endsOn: date("ends_on"),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [index("service_plans_due_idx").on(t.active, t.nextBillOn)],
+);
+
+// What the QuickBooks sync and other background jobs did, for the owner.
+export const syncLog = pgTable(
+  "sync_log",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    kind: text("kind").notNull(),
+    ok: boolean("ok").notNull(),
+    message: text("message").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("sync_log_business_idx").on(t.businessId, t.createdAt)],
+);
+
+// ---------- Phase 4: booking, messages ----------
+
+// Times the owner opens for estimate visits. A slot holds one appointment.
+export const timeSlots = pgTable(
+  "time_slots",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    minutes: integer("minutes").notNull().default(60),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("time_slots_start_idx").on(t.businessId, t.startsAt)],
+);
+
+export const appointments = pgTable(
+  "appointments",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    // One live appointment per slot, so two people can't book the same time.
+    slotId: integer("slot_id")
+      .notNull()
+      .references(() => timeSlots.id),
+    clientId: integer("client_id").references(() => clients.id),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    address: text("address").notNull(),
+    note: text("note"),
+    canceledAt: timestamp("canceled_at", { withTimezone: true }),
+    estimateId: integer("estimate_id").references(() => estimates.id),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("appointments_slot_idx").on(t.slotId).where(sql`canceled_at is null`), index("appointments_business_idx").on(t.businessId)],
+);
+
+// Emails the owner sent to one client or a group.
+export const messages = pgTable(
+  "messages",
+  {
+    id: serial("id").primaryKey(),
+    businessId: integer("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    sentBy: integer("sent_by")
+      .notNull()
+      .references(() => users.id),
+    audience: text("audience").notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    sentCount: integer("sent_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [index("messages_business_idx").on(t.businessId, t.createdAt)],
+);

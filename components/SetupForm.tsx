@@ -6,7 +6,7 @@ import { createBusiness } from "@/app/actions/auth";
 export default function SetupForm() {
   const [state, action, pending] = useActionState(createBusiness, undefined);
   return (
-    <form action={action} className="box">
+    <form action={action}>
       {state?.error && <p className="error">{state.error}</p>}
       <label>
         Business name
@@ -24,7 +24,7 @@ export default function SetupForm() {
         Password <span className="hint">(at least 8 characters)</span>
         <input name="password" type="password" autoComplete="new-password" minLength={8} required />
       </label>
-      <button disabled={pending}>Create account</button>
+      <button className="big" disabled={pending}>Create account</button>
     </form>
   );
 }

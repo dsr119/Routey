@@ -5,11 +5,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { clients, jobs, properties, users } from "@/db/schema";
+import { clients, crews, jobs, properties, users } from "@/db/schema";
 import { hashSecret, newLoginId, requireRole } from "@/lib/auth";
 import { randomPin } from "@/lib/auth-rules";
 import { geocode } from "@/lib/geocode";
 import { parseDollars } from "@/lib/money";
+import { parseTags } from "@/lib/schedule-rules";
 import type { ActionResult } from "@/components/ActionForm";
 
 const FREQUENCIES = ["one_time", "weekly", "biweekly", "per_storm"] as const;
@@ -41,6 +42,7 @@ function clientFields(form: FormData) {
     billingAddress: optional(form, "billingAddress"),
     notes: optional(form, "notes"),
     textInvoices: form.get("textInvoices") === "on",
+    tags: parseTags(text(form, "tags")),
   };
 }
 
@@ -113,7 +115,12 @@ export async function updateProperty(_: ActionResult, form: FormData): Promise<A
   return { message: "Saved." };
 }
 
-function jobFields(form: FormData): { error: string } | Omit<typeof jobs.$inferInsert, "businessId" | "propertyId"> {
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+async function jobFields(
+  businessId: number,
+  form: FormData,
+): Promise<{ error: string } | Omit<typeof jobs.$inferInsert, "businessId" | "propertyId">> {
   const service = text(form, "service");
   if (!service) return { error: "Enter the service, like Mowing or Plowing." };
   const priceCents = parseDollars(text(form, "price"));
@@ -125,7 +132,35 @@ function jobFields(form: FormData): { error: string } | Omit<typeof jobs.$inferI
   if (estimatedMinutes !== null && (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 0)) {
     return { error: "Estimated time should be a whole number of minutes." };
   }
+  const crewText = text(form, "crewId");
+  let crewId: number | null = null;
+  if (crewText) {
+    const crew = await db.query.crews.findFirst({
+      where: and(eq(crews.id, Number(crewText)), eq(crews.businessId, businessId)),
+    });
+    if (!crew) return { error: "Pick a crew." };
+    crewId = crew.id;
+  }
+  const weekdayText = text(form, "weekday");
+  const weekday = weekdayText === "" ? null : Number(weekdayText);
+  if (weekday !== null && !(Number.isInteger(weekday) && weekday >= 0 && weekday <= 6)) return { error: "Pick a day." };
+  const startsOn = text(form, "startsOn") || null;
+  const endsOn = text(form, "endsOn") || null;
+  if ((startsOn && !DAY.test(startsOn)) || (endsOn && !DAY.test(endsOn))) return { error: "Pick dates from the calendar." };
+  if (startsOn && endsOn && endsOn < startsOn) return { error: "The end date should come after the start." };
+  const days = Number(text(form, "days") || 1);
+  if (!Number.isInteger(days) || days < 1 || days > 30) return { error: "Days should be from 1 to 30." };
+  if ((frequency === "weekly" || frequency === "biweekly") && crewId && weekday === null) {
+    return { error: "Pick the day of the week this crew does it." };
+  }
+  if (frequency === "one_time" && days > 1 && !startsOn) return { error: "Pick the start day for a job that runs several days." };
   return {
+    crewId,
+    weekday,
+    startsOn,
+    endsOn,
+    days,
+    tags: parseTags(text(form, "tags")),
     service,
     priceCents,
     frequency,
@@ -139,7 +174,7 @@ export async function addJob(_: ActionResult, form: FormData): Promise<ActionRes
   const owner = await requireRole("owner");
   const property = await ownedProperty(owner.businessId, Number(form.get("propertyId")));
   if (!property) return { error: "Property not found." };
-  const fields = jobFields(form);
+  const fields = await jobFields(owner.businessId, form);
   if ("error" in fields) return fields;
   await db
     .insert(jobs)
@@ -154,7 +189,7 @@ export async function updateJob(_: ActionResult, form: FormData): Promise<Action
     where: and(eq(jobs.id, Number(form.get("jobId"))), eq(jobs.businessId, owner.businessId)),
   });
   if (!job) return { error: "Job not found." };
-  const fields = jobFields(form);
+  const fields = await jobFields(owner.businessId, form);
   if ("error" in fields) return fields;
   await db
     .update(jobs)

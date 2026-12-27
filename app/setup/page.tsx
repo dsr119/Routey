@@ -8,6 +8,7 @@ export default async function Setup() {
   if (!(await signupAllowed())) redirect("/");
   return (
     <main className="narrow">
+      <span className="eyebrow">Routey</span>
       <h1>Set up your business</h1>
       <SetupForm />
     </main>

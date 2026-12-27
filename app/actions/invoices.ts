@@ -7,6 +7,9 @@ import { db } from "@/db";
 import { clients, invoiceLines, invoices, payments, taxRates } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
 import { createInvoice, emailInvoice, refreshTotals, sendInvoice, textInvoice } from "@/lib/invoicing";
+import { daysPastDue } from "@/lib/billing";
+import { chargeSavedCard, checkReaderPayment, sendReminder, startReaderPayment } from "@/lib/collect";
+import { syncPaymentQuietly } from "@/lib/quickbooks";
 import { parseDollars } from "@/lib/money";
 import type { ActionResult } from "@/components/ActionForm";
 
@@ -151,18 +154,23 @@ export async function markPaid(_: ActionResult, form: FormData): Promise<ActionR
   const method = String(form.get("method"));
   if (!METHODS.includes(method)) return { error: "Pick how they paid." };
 
-  await db.transaction(async (tx) => {
-    await tx.insert(payments).values({
-      businessId: owner.businessId,
-      invoiceId: invoice.id,
-      amountCents: invoice.totalCents,
-      method,
-    });
+  const paymentId = await db.transaction(async (tx) => {
+    const [p] = await tx
+      .insert(payments)
+      .values({
+        businessId: owner.businessId,
+        invoiceId: invoice.id,
+        amountCents: invoice.totalCents,
+        method,
+      })
+      .returning({ id: payments.id });
     await tx
       .update(invoices)
       .set({ status: "paid", paidAt: new Date(), sentAt: invoice.sentAt ?? new Date() })
       .where(eq(invoices.id, invoice.id));
+    return p.id;
   });
+  await syncPaymentQuietly(paymentId);
   refresh(invoice.id);
   return { message: "Marked paid." };
 }
@@ -173,4 +181,73 @@ export async function voidInvoice(form: FormData) {
   if (!invoice || invoice.status === "paid") return;
   await db.update(invoices).set({ status: "void" }).where(eq(invoices.id, invoice.id));
   refresh(invoice.id);
+}
+
+export async function setInvoiceNote(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const invoice = await ownedDraft(owner.businessId, Number(form.get("invoiceId")));
+  if (!invoice) return { error: "Only unsent invoices can be changed." };
+  await db
+    .update(invoices)
+    .set({ note: String(form.get("note") ?? "").trim() || null })
+    .where(eq(invoices.id, invoice.id));
+  refresh(invoice.id);
+  return { message: "Saved." };
+}
+
+export async function remind(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const invoice = await ownedInvoice(owner.businessId, Number(form.get("invoiceId")));
+  if (!invoice) return { error: "Invoice not found." };
+  const result = await sendReminder(invoice.id);
+  refresh(invoice.id);
+  return result.sent ? { message: "Reminder sent." } : { error: result.error };
+}
+
+// One reminder to every overdue client with an email.
+export async function remindAllOverdue(): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const now = new Date();
+  const open = await db
+    .select()
+    .from(invoices)
+    .where(and(eq(invoices.businessId, owner.businessId), eq(invoices.status, "sent")));
+  const overdue = open.filter((i) => daysPastDue(i, now) > 0);
+  let sent = 0;
+  for (const inv of overdue) if ((await sendReminder(inv.id)).sent) sent++;
+  revalidatePath("/owner/invoices");
+  if (overdue.length === 0) return { message: "Nothing is overdue." };
+  return sent === overdue.length
+    ? { message: `Sent ${sent} reminder${sent === 1 ? "" : "s"}.` }
+    : { message: `Sent ${sent} of ${overdue.length}. The rest have no email on file or email isn't set up.` };
+}
+
+export async function chargeCard(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const invoice = await ownedInvoice(owner.businessId, Number(form.get("invoiceId")));
+  if (!invoice) return { error: "Invoice not found." };
+  const result = await chargeSavedCard(invoice.id);
+  refresh(invoice.id);
+  return result.ok ? { message: "Charged. The invoice is paid." } : { error: result.error };
+}
+
+export async function chargeOnReader(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const invoice = await ownedInvoice(owner.businessId, Number(form.get("invoiceId")));
+  if (!invoice) return { error: "Invoice not found." };
+  const result = await startReaderPayment(invoice.id);
+  refresh(invoice.id);
+  return result.ok
+    ? { message: "Sent to the reader. Have the client tap or insert their card, then press Check payment." }
+    : { error: result.error };
+}
+
+export async function checkReader(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const invoice = await ownedInvoice(owner.businessId, Number(form.get("invoiceId")));
+  if (!invoice) return { error: "Invoice not found." };
+  const result = await checkReaderPayment(invoice.id);
+  refresh(invoice.id);
+  if (result.paid) return { message: "Paid." };
+  return { error: result.error ?? `Not paid yet (Stripe says ${result.status?.replace(/_/g, " ")}).` };
 }

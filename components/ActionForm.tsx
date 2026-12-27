@@ -10,9 +10,12 @@ export default function ActionForm({
   action,
   submit,
   children,
-  className = "box",
+  className = "",
   keep = false,
   secondary = false,
+  buttonClass,
+  thumb = false,
+  id,
 }: {
   action: (state: ActionResult, form: FormData) => Promise<ActionResult>;
   submit: string;
@@ -20,6 +23,10 @@ export default function ActionForm({
   className?: string;
   keep?: boolean;
   secondary?: boolean;
+  buttonClass?: string;
+  // Keep the button within thumb reach at the bottom of the screen.
+  thumb?: boolean;
+  id?: string;
 }) {
   const [state, run, pending] = useActionState(action, undefined);
   const ref = useRef<HTMLFormElement>(null);
@@ -29,6 +36,7 @@ export default function ActionForm({
 
   return (
     <form
+      id={id}
       className={className}
       ref={ref}
       // Submitting by hand keeps typed values when the save fails.
@@ -39,12 +47,28 @@ export default function ActionForm({
         startTransition(() => run(data));
       }}
     >
-      {state?.error && <p className="error">{state.error}</p>}
-      {state?.message && <p className="notice">{state.message}</p>}
+      {state?.error && (
+        <p className="error" role="alert">
+          {state.error}
+        </p>
+      )}
+      {state?.message && (
+        <p className="notice" role="status">
+          {state.message}
+        </p>
+      )}
       {children}
-      <button disabled={pending} className={secondary ? "secondary" : undefined}>
-        {submit}
-      </button>
+      {thumb ? (
+        <div className="thumb">
+          <button disabled={pending} className={buttonClass ?? "big"}>
+            {submit}
+          </button>
+        </div>
+      ) : (
+        <button disabled={pending} className={[secondary ? "secondary" : "", buttonClass ?? ""].join(" ").trim() || undefined}>
+          {submit}
+        </button>
+      )}
     </form>
   );
 }

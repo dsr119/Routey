@@ -8,6 +8,7 @@ import { businesses, crews, jobs, properties, routes, stops } from "@/db/schema"
 import { requireRole } from "@/lib/auth";
 import { geocode } from "@/lib/geocode";
 import { optimizeWithGoogle } from "@/lib/google-routes";
+import { fillDay, stormRun } from "@/lib/schedule";
 import {
   MAX_OPTIMIZE_STOPS,
   applyOrder,
@@ -226,4 +227,36 @@ export async function deleteRoute(form: FormData) {
   if (current.some((s) => s.status !== "waiting")) return;
   await db.delete(routes).where(eq(routes.id, route.id));
   redirect(`/owner/routes?day=${route.day}`);
+}
+
+// Puts the day's repeating and scheduled jobs on their crews' routes.
+export async function fillRoutesForDay(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const day = String(form.get("day") ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { error: "Pick a date." };
+  const r = await fillDay(owner.businessId, day);
+  revalidatePath("/owner/routes");
+  return r.added
+    ? { message: `Added ${r.added} stop${r.added === 1 ? "" : "s"} to ${r.routeIds.length} route${r.routeIds.length === 1 ? "" : "s"}.` }
+    : { message: "Nothing to add. Every scheduled job is already on a route." };
+}
+
+// Snow: every plow job on a route at once.
+export async function stormRunAction(_: ActionResult, form: FormData): Promise<ActionResult> {
+  const owner = await requireRole("owner");
+  const day = String(form.get("day") ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { error: "Pick a date." };
+  let fallback: number | null = null;
+  if (form.get("crewId")) {
+    const crew = await db.query.crews.findFirst({
+      where: and(eq(crews.id, Number(form.get("crewId"))), eq(crews.businessId, owner.businessId)),
+    });
+    fallback = crew?.id ?? null;
+  }
+  const r = await stormRun(owner.businessId, day, fallback);
+  revalidatePath("/owner/routes");
+  if (r.added === 0 && r.skipped === 0) return { message: "Every plow job is already on a route for that day." };
+  const parts = [`Added ${r.added} plow stop${r.added === 1 ? "" : "s"} to ${r.routeIds.length} route${r.routeIds.length === 1 ? "" : "s"}.`];
+  if (r.skipped) parts.push(`${r.skipped} job${r.skipped === 1 ? " has" : "s have"} no crew; pick one for them and run it again.`);
+  return r.added ? { message: parts.join(" ") } : { error: parts.slice(1).join(" ") || parts[0] };
 }
